@@ -175,6 +175,12 @@ struct EarbudState {
     std::optional<bool> wearDetection;
 
     std::optional<int> audioEffect;
+    std::optional<int> customEqBass;
+    std::optional<int> customEqMid;
+    std::optional<int> customEqTreble;
+    std::optional<bool> bassBoostEnabled;
+    std::optional<int> bassBoostLevel;
+    std::optional<bool> spatialAudio;
     std::optional<bool> lowLatency;
     int realmeGameModeFeatureId = 0x06;
     int realmeWearFeatureId = 0x04;

@@ -3,6 +3,9 @@
 
 #include "i18n.hpp"
 
+#include <QtEndian>
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace kalm::nothing {
@@ -33,6 +36,9 @@ const ModelProfile& cmfBuds2PlusProfile() {
         ModelProfile p;
         p.label = QStringLiteral("CMF Buds 2 Plus");
         p.useListeningModeEq = true;
+        p.customEq = true;
+        p.bassBoost = true;
+        p.spatialAudio = true;
         return p;
     }();
     return kProfile;
@@ -43,6 +49,9 @@ const ModelProfile& cmfListeningModeProfile() {
         ModelProfile p;
         p.label = QStringLiteral("CMF / Nothing (Dirac)");
         p.useListeningModeEq = true;
+        p.customEq = true;
+        p.bassBoost = true;
+        p.spatialAudio = true;
         return p;
     }();
     return kProfile;
@@ -54,6 +63,9 @@ const ModelProfile& cmfBuds2aProfile() {
         p.label = QStringLiteral("CMF Buds 2a");
         p.useListeningModeEq = true;
         p.isBuds2a = true;
+        p.customEq = true;
+        p.bassBoost = true;
+        p.spatialAudio = true;
         return p;
     }();
     return kProfile;
@@ -65,6 +77,9 @@ const ModelProfile& overEarProfile() {
         p.label = QStringLiteral("Nothing / CMF Headphone");
         p.useListeningModeEq = true;
         p.isOverEar = true;
+        p.customEq = true;
+        p.bassBoost = true;
+        p.spatialAudio = true;
         return p;
     }();
     return kProfile;
@@ -99,6 +114,22 @@ uint8_t wireAncByte(NoiseMode mode, std::optional<int> ancLevel) {
         return static_cast<uint8_t>(lvl);
     }
     return kWireAncHigh;
+}
+
+void appendFloat32Le(QByteArray& out, float v) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    const uint32_t le = qToLittleEndian(bits);
+    out.append(reinterpret_cast<const char*>(&le), sizeof(le));
+}
+
+float readFloat32Le(const char* ptr) {
+    uint32_t le = 0;
+    std::memcpy(&le, ptr, sizeof(le));
+    const uint32_t bits = qFromLittleEndian(le);
+    float v = 0.0f;
+    std::memcpy(&v, &bits, sizeof(v));
+    return v;
 }
 
 }  // namespace
@@ -353,6 +384,53 @@ QByteArray buildSetInEarDetection(bool enabled, uint8_t opId) {
     return encode(kCmdWriteInEarDetection, payload, opId);
 }
 
+QByteArray buildQueryBassBoost(uint8_t opId) {
+    return encode(kCmdReadBassBoost, {}, opId);
+}
+
+QByteArray buildSetBassBoost(bool enabled, int level, uint8_t opId) {
+    const int clamped = std::clamp(level, 1, 5);
+    QByteArray payload(2, '\x00');
+    payload[0] = static_cast<char>(enabled ? 0x01 : 0x00);
+    payload[1] = static_cast<char>(clamped * 2);
+    return encode(kCmdWriteBassBoost, payload, opId);
+}
+
+QByteArray buildQuerySpatialAudio(uint8_t opId) {
+    return encode(kCmdReadSpatialAudio, {}, opId);
+}
+
+QByteArray buildSetSpatialAudio(bool enabled, uint8_t opId) {
+    QByteArray payload(1, static_cast<char>(enabled ? 0x01 : 0x00));
+    return encode(kCmdWriteSpatialAudio, payload, opId);
+}
+
+QByteArray buildQueryCustomEq(uint8_t opId) {
+    return encode(kCmdReadCustomEq, {}, opId);
+}
+
+QByteArray buildSetCustomEq(int bassDb, int midDb, int trebleDb, uint8_t opId) {
+    const int b = std::clamp(bassDb, -6, 6);
+    const int m = std::clamp(midDb, -6, 6);
+    const int t = std::clamp(trebleDb, -6, 6);
+
+    QByteArray payload;
+    payload.reserve(44);
+    payload.append('\x03');           // 3 bands
+    appendFloat32Le(payload, 0.0f);   // totalGain
+
+    auto appendBand = [&](float gain, float freq, float q) {
+        payload.append('\x01');       // filterType = 1 (peaking)
+        appendFloat32Le(payload, gain);
+        appendFloat32Le(payload, freq);
+        appendFloat32Le(payload, q);
+    };
+    appendBand(static_cast<float>(b), 140.0f, 0.8f);
+    appendBand(static_cast<float>(m), 980.0f, 0.7f);
+    appendBand(static_cast<float>(t), 6900.0f, 1.0f);
+    return encode(kCmdWriteCustomEq, payload, opId);
+}
+
 QByteArray buildSetRingBud(uint8_t budId, bool ring, uint8_t opId) {
     const char onByte = ring ? '\x01' : '\x00';
     if (budId == 0x05) {
@@ -522,6 +600,33 @@ bool applyPacket(const Packet& packet, EarbudState& state, const ModelProfile& p
             }
         }
         return false;
+    }
+
+    // Ultra Bass / Bass Boost: 0x404E -> [enabled (0/1), rawLevel (2,4,6,8,10 for levels 1..5)]
+    if (cmd == kRespBassBoost) {
+        if (p.size() < 2) return false;
+        state.bassBoostEnabled = (static_cast<uint8_t>(p[0]) != 0);
+        const int rawLevel = static_cast<uint8_t>(p[1]);
+        state.bassBoostLevel = std::clamp(rawLevel / 2, 1, 5);
+        return true;
+    }
+
+    // Spatial Audio: 0x404F -> [enabled (0/1), ...]
+    if (cmd == kRespSpatialAudio) {
+        if (p.isEmpty()) return false;
+        state.spatialAudio = (static_cast<uint8_t>(p[0]) != 0);
+        return true;
+    }
+
+    // Simple 3-band Custom EQ: 0x4044 -> [count, totalGain(4B), (filterType(1B), gain(4B), freq(4B), Q(4B)) * count]
+    if (cmd == kRespCustomEq) {
+        if (p.size() < 5) return false;
+        const int count = static_cast<uint8_t>(p[0]);
+        if (count < 3 || p.size() < 5 + 3 * 13) return false;
+        state.customEqBass = std::clamp(static_cast<int>(std::lround(readFloat32Le(p.constData() + 5 + 0 * 13 + 1))), -6, 6);
+        state.customEqMid = std::clamp(static_cast<int>(std::lround(readFloat32Le(p.constData() + 5 + 1 * 13 + 1))), -6, 6);
+        state.customEqTreble = std::clamp(static_cast<int>(std::lround(readFloat32Le(p.constData() + 5 + 2 * 13 + 1))), -6, 6);
+        return true;
     }
 
     return false;

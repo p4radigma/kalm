@@ -233,6 +233,9 @@ SessionCapabilities KalmSession::capabilities() const {
         caps.ancLevels = profile.ancLevels && caps.ancLevelList.size() > 1;
         caps.transparency = false;
         caps.equalizer = profile.equalizer;
+        caps.customEq = profile.customEq;
+        caps.bassBoost = profile.bassBoost;
+        caps.spatialAudio = profile.spatialAudio;
         caps.gameMode = profile.lowLatency;
         caps.wearDetection = profile.inEarDetection;
         caps.noiseCycle = false;
@@ -646,6 +649,15 @@ bool KalmSession::refresh() {
              }) {
             ok = sendRaw(pkt) || ok;
         }
+        if (nProf.customEq) {
+            ok = sendRaw(nothing::buildQueryCustomEq(nextNothingOpId())) || ok;
+        }
+        if (nProf.bassBoost) {
+            ok = sendRaw(nothing::buildQueryBassBoost(nextNothingOpId())) || ok;
+        }
+        if (nProf.spatialAudio) {
+            ok = sendRaw(nothing::buildQuerySpatialAudio(nextNothingOpId())) || ok;
+        }
         return ok;
     }
 
@@ -902,6 +914,91 @@ bool KalmSession::setAudioEffect(int effectId) {
                },
                1800)
         .has_value();
+}
+
+bool KalmSession::setCustomEq(int bassDb, int midDb, int trebleDb) {
+    DeviceProtocol proto;
+    {
+        QMutexLocker lock(&m_lock);
+        proto = m_protocol;
+    }
+    if (proto != DeviceProtocol::NothingSpp) return false;
+    const int b = std::clamp(bassDb, -6, 6);
+    const int m = std::clamp(midDb, -6, 6);
+    const int t = std::clamp(trebleDb, -6, 6);
+    const auto ack = sendAndWaitNothing(
+        nothing::buildSetCustomEq(b, m, t, nextNothingOpId()),
+        [](const nothing::Packet& pkt) {
+            return pkt.command == nothing::kAckCustomEq ||
+                   pkt.command == nothing::kRespCustomEq;
+        },
+        2000);
+    if (ack) {
+        {
+            QMutexLocker lock(&m_lock);
+            m_state.customEqBass = b;
+            m_state.customEqMid = m;
+            m_state.customEqTreble = t;
+        }
+        emitState();
+        sendRaw(nothing::buildQueryCustomEq(nextNothingOpId()));
+        return true;
+    }
+    return false;
+}
+
+bool KalmSession::setBassBoost(bool enabled, int level) {
+    DeviceProtocol proto;
+    {
+        QMutexLocker lock(&m_lock);
+        proto = m_protocol;
+    }
+    if (proto != DeviceProtocol::NothingSpp) return false;
+    const int clamped = std::clamp(level, 1, 5);
+    const auto ack = sendAndWaitNothing(
+        nothing::buildSetBassBoost(enabled, clamped, nextNothingOpId()),
+        [](const nothing::Packet& pkt) {
+            return pkt.command == nothing::kAckBassBoost ||
+                   pkt.command == nothing::kRespBassBoost;
+        },
+        2000);
+    if (ack) {
+        {
+            QMutexLocker lock(&m_lock);
+            m_state.bassBoostEnabled = enabled;
+            m_state.bassBoostLevel = clamped;
+        }
+        emitState();
+        sendRaw(nothing::buildQueryBassBoost(nextNothingOpId()));
+        return true;
+    }
+    return false;
+}
+
+bool KalmSession::setSpatialAudio(bool enabled) {
+    DeviceProtocol proto;
+    {
+        QMutexLocker lock(&m_lock);
+        proto = m_protocol;
+    }
+    if (proto != DeviceProtocol::NothingSpp) return false;
+    const auto ack = sendAndWaitNothing(
+        nothing::buildSetSpatialAudio(enabled, nextNothingOpId()),
+        [](const nothing::Packet& pkt) {
+            return pkt.command == nothing::kAckSpatialAudio ||
+                   pkt.command == nothing::kRespSpatialAudio;
+        },
+        2000);
+    if (ack) {
+        {
+            QMutexLocker lock(&m_lock);
+            m_state.spatialAudio = enabled;
+        }
+        emitState();
+        sendRaw(nothing::buildQuerySpatialAudio(nextNothingOpId()));
+        return true;
+    }
+    return false;
 }
 
 bool KalmSession::setLowLatency(bool enabled) {
@@ -1754,6 +1851,23 @@ QJsonObject IpcServer::dispatch(const QJsonObject& req) {
         const bool ok = m_session.setLowLatency(req.value(QStringLiteral("enabled")).toBool());
         return QJsonObject{{QStringLiteral("ok"), ok}, {QStringLiteral("state"), m_session.snapshot().toJson()}};
     }
+    if (cmd == u"set_custom_eq") {
+        const bool ok = m_session.setCustomEq(
+            req.value(QStringLiteral("bass")).toInt(0),
+            req.value(QStringLiteral("mid")).toInt(0),
+            req.value(QStringLiteral("treble")).toInt(0));
+        return QJsonObject{{QStringLiteral("ok"), ok}, {QStringLiteral("state"), m_session.snapshot().toJson()}};
+    }
+    if (cmd == u"set_bass_boost") {
+        const bool ok = m_session.setBassBoost(
+            req.value(QStringLiteral("enabled")).toBool(),
+            req.value(QStringLiteral("level")).toInt(3));
+        return QJsonObject{{QStringLiteral("ok"), ok}, {QStringLiteral("state"), m_session.snapshot().toJson()}};
+    }
+    if (cmd == u"set_spatial") {
+        const bool ok = m_session.setSpatialAudio(req.value(QStringLiteral("enabled")).toBool());
+        return QJsonObject{{QStringLiteral("ok"), ok}, {QStringLiteral("state"), m_session.snapshot().toJson()}};
+    }
     if (cmd == u"probe") {
         const QString q = req.value(QStringLiteral("device")).toString();
         const int listenSec = req.value(QStringLiteral("listen")).toInt(0);
@@ -2018,6 +2132,15 @@ QJsonObject oneshotStatus(DeviceRegistry& reg, const QString& deviceQuery) {
                      nothing::buildQueryInEarDetection(op++),
                  }) {
                 sendAll(fd, pkt);
+            }
+            if (ctx.nothingProfile.customEq) {
+                sendAll(fd, nothing::buildQueryCustomEq(op++));
+            }
+            if (ctx.nothingProfile.bassBoost) {
+                sendAll(fd, nothing::buildQueryBassBoost(op++));
+            }
+            if (ctx.nothingProfile.spatialAudio) {
+                sendAll(fd, nothing::buildQuerySpatialAudio(op++));
             }
             recvUntilNothing(fd, ctx.nothingDec, ctx.state, ctx.nothingProfile,
                              [](const nothing::Packet&) { return false; }, 1400);

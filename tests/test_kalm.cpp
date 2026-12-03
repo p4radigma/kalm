@@ -530,6 +530,51 @@ int main() {
         KALM_CHECK(rs.audioEffect == 2);
     }
 
+    // ---- Nothing / CMF Ultra Bass, Spatial Audio & 3-band Custom EQ ----
+    {
+        nothing::Decoder dec;
+        EarbudState ns;
+        ns.protocol = DeviceProtocol::NothingSpp;
+        const auto& prof = nothing::profileFor(QStringLiteral("CMF Buds Pro 2"));
+        KALM_CHECK(prof.bassBoost == true);
+        KALM_CHECK(prof.spatialAudio == true);
+        KALM_CHECK(prof.customEq == true);
+
+        // Ultra Bass
+        const auto bbSet = dec.feed(nothing::buildSetBassBoost(true, 4, 1));
+        KALM_CHECK(bbSet.size() == 1);
+        KALM_CHECK(bbSet[0].command == nothing::kCmdWriteBassBoost);
+        KALM_CHECK(bbSet[0].payload == QByteArray("\x01\x08", 2));
+        for (const auto& pkt : dec.feed(nothing::encode(nothing::kRespBassBoost, QByteArray("\x01\x06", 2), 2))) {
+            KALM_CHECK(nothing::applyPacket(pkt, ns, prof));
+        }
+        KALM_CHECK(ns.bassBoostEnabled == true);
+        KALM_CHECK(ns.bassBoostLevel == 3);
+
+        // Spatial Audio
+        const auto spSet = dec.feed(nothing::buildSetSpatialAudio(true, 3));
+        KALM_CHECK(spSet.size() == 1);
+        KALM_CHECK(spSet[0].command == nothing::kCmdWriteSpatialAudio);
+        KALM_CHECK(spSet[0].payload == QByteArray("\x01", 1));
+        for (const auto& pkt : dec.feed(nothing::encode(nothing::kRespSpatialAudio, QByteArray("\x01", 1), 4))) {
+            KALM_CHECK(nothing::applyPacket(pkt, ns, prof));
+        }
+        KALM_CHECK(ns.spatialAudio == true);
+
+        // 3-band Custom EQ roundtrip (encode 0xF041 -> decode payload as 0x4044)
+        const auto eqSet = dec.feed(nothing::buildSetCustomEq(3, -2, 5, 5));
+        KALM_CHECK(eqSet.size() == 1);
+        KALM_CHECK(eqSet[0].command == nothing::kCmdWriteCustomEq);
+        KALM_CHECK(eqSet[0].payload.size() == 44);
+        KALM_CHECK(static_cast<uint8_t>(eqSet[0].payload[0]) == 3);
+        for (const auto& pkt : dec.feed(nothing::encode(nothing::kRespCustomEq, eqSet[0].payload, 6))) {
+            KALM_CHECK(nothing::applyPacket(pkt, ns, prof));
+        }
+        KALM_CHECK(ns.customEqBass == 3);
+        KALM_CHECK(ns.customEqMid == -2);
+        KALM_CHECK(ns.customEqTreble == 5);
+    }
+
     std::cout << "All C++ tests passed.\n";
     return 0;
 }

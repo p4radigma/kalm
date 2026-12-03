@@ -176,6 +176,8 @@ struct EarbudState {
 
     std::optional<int> audioEffect;
     std::optional<bool> lowLatency;
+    int realmeGameModeFeatureId = 0x06;
+    int realmeWearFeatureId = 0x04;
     std::optional<int> noiseCycleLeft;
     std::optional<int> noiseCycleRight;
 
@@ -230,10 +232,16 @@ inline constexpr uint16_t kTlCmdGetFirmware = 0x0105;
 inline constexpr uint16_t kTlRespGetFirmware = 0x8105;
 inline constexpr uint16_t kTlCmdGetBattery = 0x0106;
 inline constexpr uint16_t kTlRespGetBattery = 0x8106;
+inline constexpr uint16_t kTlCmdQueryWearState = 0x0109;
+inline constexpr uint16_t kTlRespQueryWearState = 0x8109;
 inline constexpr uint16_t kTlCmdGetNoise = 0x010B;
 inline constexpr uint16_t kTlRespGetNoise = 0x810B;
+inline constexpr uint16_t kTlCmdGetNoiseControl = 0x010C;
+inline constexpr uint16_t kTlRespGetNoiseControl = 0x810C;
 inline constexpr uint16_t kTlCmdGetSwitches = 0x010D;
 inline constexpr uint16_t kTlRespGetSwitches = 0x810D;
+inline constexpr uint16_t kTlCmdGetEqualizer = 0x010F;
+inline constexpr uint16_t kTlRespGetEqualizer = 0x810F;
 inline constexpr uint16_t kTlCmdGetNotifyCaps = 0x0200;
 inline constexpr uint16_t kTlRespGetNotifyCaps = 0x8200;
 inline constexpr uint16_t kTlCmdRegNotify = 0x0201;
@@ -241,10 +249,18 @@ inline constexpr uint16_t kTlRespRegNotify = 0x8201;
 inline constexpr uint16_t kTlCmdQueryNotify = 0x0202;
 inline constexpr uint16_t kTlRespQueryNotify = 0x8202;
 inline constexpr uint16_t kTlCmdPushNotify = 0x0204;
+inline constexpr uint16_t kTlCmdFindEarbuds = 0x0400;
 inline constexpr uint16_t kTlCmdNotification = 0x0400;
+inline constexpr uint16_t kTlRespFindEarbuds = 0x8400;
 inline constexpr uint16_t kTlRespNotification = 0x8400;
+inline constexpr uint16_t kTlCmdSetFeature = 0x0403;
+inline constexpr uint16_t kTlRespSetFeature = 0x8403;
 inline constexpr uint16_t kTlCmdSetNoise = 0x0404;
 inline constexpr uint16_t kTlRespSetNoise = 0x8404;
+inline constexpr uint16_t kTlCmdSetEqualizer = 0x0406;
+inline constexpr uint16_t kTlRespSetEqualizer = 0x8406;
+inline constexpr uint16_t kTlNotifyFeatureChanged = 0x0503;
+inline constexpr uint16_t kTlNotifyEqChanged = 0x0504;
 
 struct RealmeOppoFrame {
     uint16_t command = 0;
@@ -261,9 +277,17 @@ private:
     QByteArray m_buf;
 };
 
+const std::vector<PresetEntry>& realmeAncLevelPresets();
+const std::vector<PresetEntry>& realmeEqPresets();
+
 QByteArray buildRealmeOppoPacket(uint16_t cmd, uint8_t seq = 0, const QByteArray& payload = {});
 QList<RealmeOppoFrame> parseRealmeOppoFrames(const QByteArray& data);
-QByteArray buildRealmeSetNoise(NoiseMode mode, uint8_t seq = 0);
+QByteArray buildRealmeSetNoise(NoiseMode mode, uint8_t seq = 0,
+                               std::optional<int> ancLevel = std::nullopt);
+QByteArray buildRealmeGetSwitches(uint8_t seq = 0);
+QByteArray buildRealmeSetFeature(uint8_t featId, bool enabled, uint8_t seq = 0);
+QByteArray buildRealmeSetEqualizer(int presetId, uint8_t seq = 0);
+QByteArray buildRealmeFindEarbuds(bool ring, uint8_t seq = 0);
 QString applyRealmeFrameToState(const RealmeOppoFrame& frame, EarbudState& state);
 
 }  // namespace kalm

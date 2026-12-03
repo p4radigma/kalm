@@ -265,15 +265,17 @@ SessionCapabilities KalmSession::capabilities() const {
     if (proto == DeviceProtocol::RealmeOppoTl) {
         caps.protocol = DeviceProtocol::RealmeOppoTl;
         caps.profileLabel = QStringLiteral("realme / OPPO Link");
-        caps.ancLevels = false;
+        caps.ancLevels = true;
         caps.transparency = false;
-        caps.equalizer = false;
-        caps.gameMode = false;
-        caps.wearDetection = false;
+        caps.equalizer = true;
+        caps.gameMode = true;
+        caps.wearDetection = true;
         caps.noiseCycle = false;
         caps.multipoint = false;
-        caps.findDevice = false;
+        caps.findDevice = true;
         caps.probe = true;
+        for (const auto& a : realmeAncLevelPresets()) caps.ancLevelList.append(a);
+        for (const auto& e : realmeEqPresets()) caps.eqList.append(e);
         return caps;
     }
 
@@ -668,9 +670,12 @@ bool KalmSession::refresh() {
         for (const QByteArray& pkt : {
                  buildRealmeOppoPacket(kTlCmdGetFirmware, 0, {}),
                  buildRealmeOppoPacket(kTlCmdGetBattery, 0, {}),
+                 buildRealmeOppoPacket(kTlCmdQueryWearState, 0, {}),
                  buildRealmeOppoPacket(kTlCmdQueryNotify, 0, QByteArray("\x03", 1)),
+                 buildRealmeOppoPacket(kTlCmdGetNoiseControl, 0, QByteArray("\x01\x01", 2)),
                  buildRealmeOppoPacket(kTlCmdGetNoise, 0, {}),
-                 buildRealmeOppoPacket(kTlCmdGetSwitches, 0, QByteArray("\x04\x05\x06\x07", 4)),
+                 buildRealmeOppoPacket(kTlCmdGetEqualizer, 0, {}),
+                 buildRealmeGetSwitches(0),
              }) {
             ok = sendRaw(pkt) || ok;
         }
@@ -768,7 +773,7 @@ bool KalmSession::setNoiseMode(NoiseMode mode,
 
     if (proto == DeviceProtocol::RealmeOppoTl) {
         const auto ack = sendAndWaitRealme(
-            buildRealmeSetNoise(mode, 0),
+            buildRealmeSetNoise(mode, 0, ancLevel),
             [](const RealmeOppoFrame& f) {
                 return (f.command == kTlRespSetNoise && !f.payload.isEmpty() &&
                         static_cast<uint8_t>(f.payload[0]) == 0);
@@ -778,6 +783,9 @@ bool KalmSession::setNoiseMode(NoiseMode mode,
             {
                 QMutexLocker lock(&m_lock);
                 m_state.noiseMode = mode;
+                if (mode == NoiseMode::Anc && ancLevel) {
+                    m_state.noiseEffect = *ancLevel;
+                }
             }
             emitState();
             return true;
@@ -867,6 +875,24 @@ bool KalmSession::setAudioEffect(int effectId) {
             },
             huawei::buildQueryEqualizer());
     }
+    if (proto == DeviceProtocol::RealmeOppoTl) {
+        const auto ack = sendAndWaitRealme(
+            buildRealmeSetEqualizer(effectId, 0),
+            [](const RealmeOppoFrame& f) {
+                return f.command == kTlRespSetEqualizer && !f.payload.isEmpty() &&
+                       static_cast<uint8_t>(f.payload[0]) == 0;
+            },
+            2200);
+        if (ack) {
+            {
+                QMutexLocker lock(&m_lock);
+                m_state.audioEffect = effectId;
+            }
+            emitState();
+            return true;
+        }
+        return false;
+    }
     if (proto != DeviceProtocol::VivoGaia) return false;
     return sendAndWait(
                buildSetAudioEffect(effectId, p),
@@ -916,6 +942,29 @@ bool KalmSession::setLowLatency(bool enabled) {
             },
             huawei::buildQueryLowLatency());
     }
+    if (proto == DeviceProtocol::RealmeOppoTl) {
+        uint8_t featId = 0x06;
+        {
+            QMutexLocker lock(&m_lock);
+            featId = static_cast<uint8_t>(m_state.realmeGameModeFeatureId);
+        }
+        const auto ack = sendAndWaitRealme(
+            buildRealmeSetFeature(featId, enabled, 0),
+            [](const RealmeOppoFrame& f) {
+                return f.command == kTlRespSetFeature && !f.payload.isEmpty() &&
+                       static_cast<uint8_t>(f.payload[0]) == 0;
+            },
+            2200);
+        if (ack) {
+            {
+                QMutexLocker lock(&m_lock);
+                m_state.lowLatency = enabled;
+            }
+            emitState();
+            return true;
+        }
+        return false;
+    }
     if (proto != DeviceProtocol::VivoGaia) return false;
     return sendAndWait(
                buildSetLowLatency(enabled, p),
@@ -963,6 +1012,29 @@ bool KalmSession::setWearDetection(bool enabled) {
                        (pkt.paramByte(1) != 0) == enabled;
             },
             huawei::buildQueryAutoPause());
+    }
+    if (proto == DeviceProtocol::RealmeOppoTl) {
+        uint8_t featId = 0x04;
+        {
+            QMutexLocker lock(&m_lock);
+            featId = static_cast<uint8_t>(m_state.realmeWearFeatureId);
+        }
+        const auto ack = sendAndWaitRealme(
+            buildRealmeSetFeature(featId, enabled, 0),
+            [](const RealmeOppoFrame& f) {
+                return f.command == kTlRespSetFeature && !f.payload.isEmpty() &&
+                       static_cast<uint8_t>(f.payload[0]) == 0;
+            },
+            2200);
+        if (ack) {
+            {
+                QMutexLocker lock(&m_lock);
+                m_state.wearDetection = enabled;
+            }
+            emitState();
+            return true;
+        }
+        return false;
     }
     if (proto != DeviceProtocol::VivoGaia) return false;
     return sendAndWait(
@@ -1057,6 +1129,16 @@ bool KalmSession::findEarbuds(bool ring) {
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
         const bool okRight = sendRingOne(0x03, ring);
         return okLeft || okRight;
+    }
+    if (proto == DeviceProtocol::RealmeOppoTl) {
+        return sendAndWaitRealme(
+                   buildRealmeFindEarbuds(ring, 0),
+                   [](const RealmeOppoFrame& f) {
+                       return f.command == kTlRespFindEarbuds && !f.payload.isEmpty() &&
+                              static_cast<uint8_t>(f.payload[0]) == 0;
+                   },
+                   2200)
+            .has_value();
     }
     if (proto != DeviceProtocol::VivoGaia) return false;
     return sendAndWait(

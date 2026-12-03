@@ -264,7 +264,7 @@ int main() {
         KalmSession rmSess(capReg);
         const auto rmCaps = rmSess.capabilities();
         KALM_CHECK(rmCaps.protocol == DeviceProtocol::RealmeOppoTl);
-        KALM_CHECK(!rmCaps.ancLevels && !rmCaps.equalizer && !rmCaps.gameMode && !rmCaps.findDevice && rmCaps.probe);
+        KALM_CHECK(rmCaps.ancLevels && rmCaps.equalizer && rmCaps.gameMode && rmCaps.wearDetection && rmCaps.findDevice && rmCaps.probe);
 
         // 4c. Nothing / CMF Buds (0x55 SPP) codec, CMF Buds 2 Plus (B184) profile, state & capabilities
         namespace nt = kalm::nothing;
@@ -492,6 +492,43 @@ int main() {
               << " afterStop=" << fdsAfterStop << "\n";
     KALM_CHECK(fdsDuring - fdsBefore < 20);
 #endif
+
+    // ---- realme / OPPO Link (0xAA) extended features ----
+    {
+        const QByteArray swReq = buildRealmeGetSwitches(0);
+        const auto swFrames = parseRealmeOppoFrames(swReq);
+        KALM_CHECK(swFrames.size() == 1);
+        KALM_CHECK(swFrames[0].command == kTlCmdGetSwitches);
+        KALM_CHECK(swFrames[0].payload == QByteArray("\x04\x07\x06\x04\x05", 5));
+
+        EarbudState rs;
+        rs.protocol = DeviceProtocol::RealmeOppoTl;
+
+        const QByteArray swResp = buildRealmeOppoPacket(
+            kTlRespGetSwitches, 0, QByteArray("\x00\x04\x04\x01\x06\x00\x05\x01\x00\x00", 10));
+        for (const auto& f : parseRealmeOppoFrames(swResp)) applyRealmeFrameToState(f, rs);
+        KALM_CHECK(rs.wearDetection == true);
+        KALM_CHECK(rs.lowLatency == false);
+        KALM_CHECK(rs.realmeWearFeatureId == 0x04);
+        KALM_CHECK(rs.realmeGameModeFeatureId == 0x06);
+
+        const QByteArray wearResp = buildRealmeOppoPacket(
+            kTlRespQueryWearState, 0, QByteArray("\x00\x03\x01\x03\x02\x01\x03\x04", 8));
+        for (const auto& f : parseRealmeOppoFrames(wearResp)) applyRealmeFrameToState(f, rs);
+        KALM_CHECK(rs.leftWear == QStringLiteral("worn"));
+        KALM_CHECK(rs.rightWear == QStringLiteral("removed"));
+
+        const QByteArray noise2b = buildRealmeOppoPacket(
+            kTlRespGetNoise, 0, QByteArray("\x00\x08", 2));
+        for (const auto& f : parseRealmeOppoFrames(noise2b)) applyRealmeFrameToState(f, rs);
+        KALM_CHECK(rs.noiseMode == NoiseMode::Anc);
+        KALM_CHECK(rs.noiseEffect == 0x08);
+
+        const QByteArray eqNotify = buildRealmeOppoPacket(
+            kTlNotifyEqChanged, 1, QByteArray("\x02", 1));
+        for (const auto& f : parseRealmeOppoFrames(eqNotify)) applyRealmeFrameToState(f, rs);
+        KALM_CHECK(rs.audioEffect == 2);
+    }
 
     std::cout << "All C++ tests passed.\n";
     return 0;

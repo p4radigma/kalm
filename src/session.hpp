@@ -34,6 +34,9 @@ struct SessionCapabilities {
     bool ancLevels = true;
     bool transparency = true;
     bool equalizer = true;
+    bool customEq = false;
+    bool bassBoost = false;
+    bool spatialAudio = false;
     bool gameMode = true;
     bool wearDetection = true;
     bool noiseCycle = true;
@@ -82,6 +85,9 @@ public:
     bool setTransparencyEffect(int transCode);
     std::optional<NoiseMode> toggleNoiseMode(const QList<NoiseMode>& cycle = {});
     bool setAudioEffect(int effectId);
+    bool setCustomEq(int bassDb, int midDb, int trebleDb);
+    bool setBassBoost(bool enabled, int level);
+    bool setSpatialAudio(bool enabled);
     bool setLowLatency(bool enabled);
     bool setWearDetection(bool enabled);
     bool setNoiseCycle(int cycleCode);

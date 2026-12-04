@@ -408,6 +408,9 @@ bool runNothingSppProbe(SocketHandle fd, QTextStream& out) {
         {"ANC Mode (`0xC01E [03]`)", nothing::kCmdReadAnc, QByteArray("\x03", 1)},
         {"Dirac/Listening EQ (`0xC050`)", nothing::kCmdReadListeningMode, {}},
         {"Classic EQ (`0xC01F`)", nothing::kCmdReadEq, {}},
+        {"Custom 3-Band EQ (`0xC044`)", nothing::kCmdReadCustomEq, {}},
+        {"Ultra Bass (`0xC04E`)", nothing::kCmdReadBassBoost, {}},
+        {"Spatial Audio (`0xC04F`)", nothing::kCmdReadSpatialAudio, {}},
         {"Low Latency (`0xC041`)", nothing::kCmdReadLowLatency, {}},
         {"In-Ear Detection (`0xC00E`)", nothing::kCmdReadInEarDetection, {}},
     };

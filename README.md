@@ -14,6 +14,7 @@ Universal native desktop application and CLI (**C++20 / Qt 6**) for controlling 
   - *Noise Cancelling (ANC)*, *Off*, and *Transparency* modes.
   - Per-model ANC intensity & environment presets (*Adaptive / Dynamic*, *Mild*, *Standard*, *Deep*, *Airplane*, *Metro*, *Bus*) and *Vocal enhancement* transparency where supported.
 - **Hardware Telemetry & Controls**: Left / Right / Case battery & charging status, in-ear wear state, built-in EQ presets, low-latency Game Mode, Wearing Detection (with local MPRIS media auto-pause on Linux for HUAWEI), stem long-press cycle, Dual-Connect Multipoint host switching, and Earbud Finder.
+- **3-band Custom EQ for Nothing / CMF**: Adjust Bass, Mid, and Treble independently from −6 to +6 dB on compatible models.
 - **Native Desktop UX & System Tray**:
   - **Linux**: Native **KDE Kirigami (`FormCard`)** interface with Wayland activation token support.
   - **Windows 10/11**: Dark **Fluent (`QtQuick Controls`)** interface with zero external runtime dependencies.
@@ -32,13 +33,14 @@ Universal native desktop application and CLI (**C++20 / Qt 6**) for controlling 
 |---|---|---|
 | **vivo TWS 5 Hi-Fi** | vivo Compact GAIA (`0xFF`) | **Full support** — ANC modes, intensities & scene presets, Vocal transparency, EQ (*Ultimate Master Hi-Fi*), Game Mode, Wearing Detection, stem cycle, Multipoint, Find My Earbuds, L/R/Case battery & firmware |
 | **HUAWEI FreeBuds 6i** | HUAWEI SPP (`0x5A`) | **Full support** — ANC / Transparency / Off, Dynamic / Mild / Standard / Deep ANC levels, L/R/Case battery & charging flags, EQ presets, Game Mode, Wearing Detection + MPRIS auto-pause, Dual-Connect Multipoint & firmware |
-| **CMF Buds 2** | Nothing / CMF SPP (`0x55`) | **Full support** — ANC modes & levels (*Adaptive / Mild / Standard / Deep*), Transparency, EQ preset switching, Wearing Detection, Find My Earbuds, L/R/Case battery & firmware *(custom EQ curve editing not yet implemented)* |
+| **CMF Buds 2** | Nothing / CMF SPP (`0x55`) | **Full support** — ANC modes & levels (*Adaptive / Mild / Standard / Deep*), Transparency, EQ preset switching, Wearing Detection, Find My Earbuds, and L/R/Case battery & firmware |
 | **realme Buds T300** | realme / OPPO Link (`0xAA`) | **Noise control & battery** — ANC / Transparency / Off switching with live push sync, L/R/Case battery & firmware *(extended controls coming soon)* |
 
 ### Compatible Model Families
 
 | Ecosystem / Protocol | Compatible Models & Scope |
 |---|---|
+| **realme Buds Air6, Air6 Pro, Air7, and Air7 Pro** | **realme / OPPO Link (`0xAA`)** — ANC / Transparency / Off, battery, and firmware. ANC intensity controls are available for the Air7 series. EQ presets, Game Mode, Wearing Detection, and Earbud Finder depend on the capabilities reported by each device and firmware. |
 | **HUAWEI SPP (`0x5A`, RFCOMM ch. 1)** | **HUAWEI FreeBuds Pro / Pro 2 / Pro 3 / Pro 4**, **FreeBuds 5 / 5i / 4 / SE 2**, **FreeLace / FreeLace Pro 2**, **HUAWEI Eyewear / WATCH Buds** — ANC modes & levels, battery, EQ, Game Mode, auto-pause, and Dual-Connect depending on model capabilities *(ported from GPL-3 [OpenFreebuds](https://github.com/melianmiko/OpenFreebuds))* |
 | **vivo / iQOO GAIA v4 (`0xFF`)** | **vivo TWS 5 / 5 Pro / 5e / 4 / 4 Hi-Fi / 3 / 3 Pro**, **iQOO TWS 5 / 5e / 2 / 1 / 1e**, **vivo / iQOO Headphones** — full ANC, EQ, Game Mode, Multipoint & battery |
 | **vivo / iQOO GAIA v3 (`0xFF`)** | **vivo TWS 3e**, **vivo TWS Air3 Pro**, **iQOO TWS Air3 Pro** — ANC, EQ, Game Mode, Multipoint & battery; non-ANC models (*vivo TWS 5i / 3i / Air3 / Air2*, *iQOO TWS 5i / 1i / Air3*) support battery, EQ & Multipoint |
@@ -94,6 +96,7 @@ kalm devices [list|scan|add <MAC> --alias <name>|use <name>|rename <name> <new>|
 - **[Translations](docs/TRANSLATIONS.md)** — How to switch languages or add a new language via JSON without recompiling.
 - **[Contributing & Adding New Earbuds](CONTRIBUTING.md)** — How to capture a `kalm probe` report for unsupported earbuds, AI coding agents policy, and multi-vendor architecture guide.
 - **[Credits & Acknowledgments](docs/CREDITS.md)** — Contributors, hardware testers, open-source protocol research references, and third-party libraries.
+- **[Changelog](CHANGELOG.md)** — Changes in each release.
 
 ---
 

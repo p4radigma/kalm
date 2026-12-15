@@ -104,6 +104,49 @@ jobs:
             dist/kalm-linux-x86_64
             dist/SHA256SUMS-linux.txt
 
+  test-appimage-ubuntu-22-04:
+    name: Test AppImage on Ubuntu 22.04
+    needs: build-linux-x86_64
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:22.04
+    steps:
+      - name: Install X11 test dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            libegl1 libgl1 libgl1-mesa-dri libopengl0 libvulkan1 libdbus-1-3 \
+            libfontconfig1 libfreetype6 libharfbuzz0b fonts-dejavu-core \
+            libwayland-client0 libwayland-cursor0 libx11-xcb1 libxext6 \
+            libxfixes3 libxrender1 libxcursor1 xvfb x11-utils xdotool
+
+      - name: Download Linux package
+        uses: actions/download-artifact@v4
+        with:
+          name: kalm-universal-linux-x86_64
+          path: dist
+
+      - name: Check CLI and show the main window on X11
+        shell: bash
+        run: |
+          chmod +x dist/Kalm-x86_64.AppImage
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          ./dist/Kalm-x86_64.AppImage --version
+          export DISPLAY=:99 XDG_RUNTIME_DIR="$(mktemp -d)"
+          Xvfb "$DISPLAY" -screen 0 1024x768x24 -nolisten tcp -ac >xvfb.log 2>&1 &
+          xvfb_pid=$!
+          trap 'kill "$xvfb_pid" 2>/dev/null || true; cat xvfb.log' EXIT
+          for attempt in {1..50}; do
+            xdpyinfo >/dev/null 2>&1 && break
+            sleep 0.1
+          done
+          xdpyinfo >/dev/null
+          ./dist/Kalm-x86_64.AppImage >kalm-gui.log 2>&1 &
+          kalm_pid=$!
+          trap 'kill "$kalm_pid" "$xvfb_pid" 2>/dev/null || true; cat xvfb.log kalm-gui.log' EXIT
+          timeout 20s xdotool search --sync --onlyvisible --name "^Kalm$"
+          kill -0 "$kalm_pid"
+
   build-windows-x64:
     name: Build Windows Installer & Portable ZIP (x64)
     runs-on: windows-latest
@@ -173,7 +216,7 @@ jobs:
   release:
     name: Publish GitHub Release on Tag
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-linux-x86_64, build-windows-x64]
+    needs: [build-linux-x86_64, test-appimage-ubuntu-22-04, build-windows-x64]
     runs-on: ubuntu-latest
     steps:
       - name: Download CI artifacts

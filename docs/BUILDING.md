@@ -73,7 +73,7 @@ User-local (`~/.local`, no root required):
 cmake --install build --prefix ~/.local --strip
 ```
 
-Packaging a self-contained AppImage:
+Packaging an AppImage requires `patchelf`. The release build packages the Debian C and C++ runtimes with their loader and checks startup on Ubuntu 22.04. Newer glibc hosts can use their system runtime.
 ```bash
 ./scripts/build-appimage.sh build Kalm-x86_64.AppImage
 ```

@@ -185,6 +185,7 @@ lib_dir = os.path.join(appdir, "usr", "lib")
 # NOTE: libselinux is deliberately not excluded below. libgio (pulled in
 # through the Qt/KF6 stack) links against it, and distributions such as Arch
 # Linux do not ship libselinux at all, so the AppImage has to bundle it.
+# libmount and libblkid also travel with libgio to satisfy its symbol versions.
 EXCLUDE_PREFIXES = (
     "linux-vdso.so", "ld-linux", "libc.so", "libm.so", "libdl.so", "librt.so",
     "libpthread.so", "libresolv.so", "libutil.so", "libnsl.so", "libcrypt.so",
@@ -196,7 +197,6 @@ EXCLUDE_PREFIXES = (
     "libXext.so", "libXfixes.so", "libXrender.so", "libXcursor.so",
     "libdbus-1.so", "libfontconfig.so", "libfreetype.so", "libharfbuzz.so",
     "libz.so", "libexpat.so", "libsystemd.so", "libudev.so",
-    "libmount.so", "libblkid.so",
 )
 
 def is_excluded(soname: str) -> bool:
@@ -243,6 +243,29 @@ while queue:
 print(f"Bundled {len(bundled_sonames)} shared libraries into AppDir/usr/lib")
 PYEOF
 
+# Keep the build's glibc and loader together, outside the normal library path.
+# Older hosts need this runtime. Newer hosts can use their own libc and graphics stack.
+RUNTIME_DIR="$APPDIR/usr/runtime"
+mkdir -p "$RUNTIME_DIR"
+LOADER="$(patchelf --print-interpreter "$APPDIR/usr/bin/kalm")"
+cp -L "$LOADER" "$RUNTIME_DIR/ld-linux-x86-64.so.2"
+GLIBC_DIR="$(dirname "$(readlink -f "$LOADER")")"
+for lib in libc.so.6 libm.so.6 libmvec.so.1 libdl.so.2 librt.so.1 libpthread.so.0 \
+    libresolv.so.2 libutil.so.1 libanl.so.1 libnss_files.so.2 libnss_dns.so.2; do
+    cp -L "$GLIBC_DIR/$lib" "$RUNTIME_DIR/$lib"
+done
+for lib in libstdc++.so.6 libgcc_s.so.1; do
+    lib_path="$(ldd "$APPDIR/usr/bin/kalm" | awk -v soname="$lib" '$1 == soname && $2 == "=>" { print $3 }')"
+    cp -L "$lib_path" "$RUNTIME_DIR/$lib"
+done
+getconf GNU_LIBC_VERSION | cut -d ' ' -f 2 > "$RUNTIME_DIR/glibc-version"
+for package in libc6 libstdc++6 libgcc-s1; do
+    copyright="/usr/share/doc/$package/copyright"
+    if [[ -f "$copyright" ]]; then
+        cp -L "$copyright" "$RUNTIME_DIR/$package.copyright"
+    fi
+done
+
 # Strip bundled shared libraries to minimize AppImage size
 find "$APPDIR/usr/lib" "$APPDIR/usr/plugins" "$APPDIR/usr/qml" -type f -name "*.so*" -exec strip --strip-unneeded {} + 2>/dev/null || true
 
@@ -250,14 +273,24 @@ find "$APPDIR/usr/lib" "$APPDIR/usr/plugins" "$APPDIR/usr/qml" -type f -name "*.
 cat << 'EOF' > "$APPDIR/AppRun"
 #!/usr/bin/env bash
 HERE="$(dirname "$(readlink -f "$0")")"
-export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+app_libraries="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export QT_PLUGIN_PATH="$HERE/usr/plugins"
 export QML2_IMPORT_PATH="$HERE/usr/qml"
 export QML_IMPORT_PATH="$HERE/usr/qml"
 export QT_QUICK_CONTROLS_STYLE="${QT_QUICK_CONTROLS_STYLE:-org.kde.desktop}"
 export QT_QPA_PLATFORMTHEME="${QT_QPA_PLATFORMTHEME:-xdgdesktopportal}"
 export XDG_DATA_DIRS="$HERE/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-exec "$HERE/usr/bin/kalm" "$@"
+
+runtime="$HERE/usr/runtime"
+host_glibc="$(getconf GNU_LIBC_VERSION 2>/dev/null || true)"
+if [[ "$host_glibc" == "glibc "* ]] &&
+    printf '%s\n' "$(cat "$runtime/glibc-version")" "${host_glibc#glibc }" | LC_ALL=C sort -V -C; then
+    export LD_LIBRARY_PATH="$app_libraries"
+    exec "$HERE/usr/bin/kalm" "$@"
+fi
+
+# Passing the private library path to the loader keeps it out of child processes.
+exec "$runtime/ld-linux-x86-64.so.2" --library-path "$runtime:$app_libraries" "$HERE/usr/bin/kalm" "$@"
 EOF
 chmod +x "$APPDIR/AppRun"
 

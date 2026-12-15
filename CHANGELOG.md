@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.7.1 · 2026-12-15
+
+- Fixed AppImage startup on Ubuntu 22.04. The package includes a matching glibc loader and C++ runtime for older Linux systems, and CI checks that the main window opens on Ubuntu 22.04.
+
 ## v0.7 · 2026-12-15
 
 - Expanded realme / OPPO Link support for **realme Buds Air6, Air6 Pro, Air7, and Air7 Pro**. Kalm can switch noise modes and read battery and firmware information. The Air7 series also has ANC intensity controls. EQ presets, Game Mode, Wearing Detection, and Earbud Finder are available when the device reports the corresponding capability.

@@ -488,7 +488,7 @@ Kirigami.ApplicationWindow {
         // ---- Sound & Controls Section ----
         FormCard.FormHeader {
             maximumWidth: root.cardMaxW
-            visible: backend.connected && (backend.supportsEq || backend.supportsNoiseCycle || backend.supportsGameMode || backend.supportsWearDetection)
+            visible: backend.connected && (backend.supportsEq || backend.supportsCustomEq || backend.supportsBassBoost || backend.supportsSpatialAudio || backend.supportsNoiseCycle || backend.supportsGameMode || backend.supportsWearDetection)
             title: root.i18n.section_sound
             topPadding: Kirigami.Units.largeSpacing
             bottomPadding: Kirigami.Units.largeSpacing + 2
@@ -496,7 +496,7 @@ Kirigami.ApplicationWindow {
 
         FormCard.FormCard {
             maximumWidth: root.cardMaxW
-            visible: backend.connected && (backend.supportsEq || backend.supportsNoiseCycle || backend.supportsGameMode || backend.supportsWearDetection)
+            visible: backend.connected && (backend.supportsEq || backend.supportsCustomEq || backend.supportsBassBoost || backend.supportsSpatialAudio || backend.supportsNoiseCycle || backend.supportsGameMode || backend.supportsWearDetection)
             enabled: backend.connected
 
             FormCard.FormComboBoxDelegate {
@@ -527,8 +527,108 @@ Kirigami.ApplicationWindow {
             }
 
             FormCard.FormDelegateSeparator {
-                visible: backend.supportsEq && (backend.supportsNoiseCycle || backend.supportsGameMode || backend.supportsWearDetection)
+                visible: backend.supportsEq && ((backend.supportsCustomEq && backend.isCustomEqSelected) || backend.supportsBassBoost || backend.supportsSpatialAudio || backend.supportsNoiseCycle || backend.supportsGameMode || backend.supportsWearDetection)
                 above: eqCombo
+                below: (backend.supportsCustomEq && backend.isCustomEqSelected) ? customEqBassCombo : (backend.supportsBassBoost ? bassBoostSwitch : (backend.supportsSpatialAudio ? spatialSwitch : (backend.supportsNoiseCycle ? cycleCombo : (backend.supportsGameMode ? gameSwitch : wearSwitch))))
+            }
+
+            FormCard.FormComboBoxDelegate {
+                id: customEqBassCombo
+                visible: backend.supportsCustomEq && backend.isCustomEqSelected
+                text: root.i18n.custom_eq_bass
+                model: [-6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6]
+                currentIndex: Math.max(0, Math.min(12, backend.customEqBass + 6))
+                displayText: (backend.customEqBass > 0 ? "+" : "") + backend.customEqBass + " dB"
+                onActivated: function(index) {
+                    backend.setCustomEq(index - 6, backend.customEqMid, backend.customEqTreble)
+                }
+                Connections {
+                    target: backend
+                    function onStateChanged() { customEqBassCombo.currentIndex = Math.max(0, Math.min(12, backend.customEqBass + 6)) }
+                }
+            }
+
+            FormCard.FormComboBoxDelegate {
+                id: customEqMidCombo
+                visible: backend.supportsCustomEq && backend.isCustomEqSelected
+                text: root.i18n.custom_eq_mid
+                model: [-6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6]
+                currentIndex: Math.max(0, Math.min(12, backend.customEqMid + 6))
+                displayText: (backend.customEqMid > 0 ? "+" : "") + backend.customEqMid + " dB"
+                onActivated: function(index) {
+                    backend.setCustomEq(backend.customEqBass, index - 6, backend.customEqTreble)
+                }
+                Connections {
+                    target: backend
+                    function onStateChanged() { customEqMidCombo.currentIndex = Math.max(0, Math.min(12, backend.customEqMid + 6)) }
+                }
+            }
+
+            FormCard.FormComboBoxDelegate {
+                id: customEqTrebleCombo
+                visible: backend.supportsCustomEq && backend.isCustomEqSelected
+                text: root.i18n.custom_eq_treble
+                model: [-6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6]
+                currentIndex: Math.max(0, Math.min(12, backend.customEqTreble + 6))
+                displayText: (backend.customEqTreble > 0 ? "+" : "") + backend.customEqTreble + " dB"
+                onActivated: function(index) {
+                    backend.setCustomEq(backend.customEqBass, backend.customEqMid, index - 6)
+                }
+                Connections {
+                    target: backend
+                    function onStateChanged() { customEqTrebleCombo.currentIndex = Math.max(0, Math.min(12, backend.customEqTreble + 6)) }
+                }
+            }
+
+            FormCard.FormDelegateSeparator {
+                visible: backend.supportsCustomEq && backend.isCustomEqSelected && (backend.supportsBassBoost || backend.supportsSpatialAudio || backend.supportsNoiseCycle || backend.supportsGameMode || backend.supportsWearDetection)
+                above: customEqTrebleCombo
+                below: backend.supportsBassBoost ? bassBoostSwitch : (backend.supportsSpatialAudio ? spatialSwitch : (backend.supportsNoiseCycle ? cycleCombo : (backend.supportsGameMode ? gameSwitch : wearSwitch)))
+            }
+
+            FormCard.FormSwitchDelegate {
+                id: bassBoostSwitch
+                visible: backend.supportsBassBoost
+                text: root.i18n.bass_boost_title
+                description: root.i18n.bass_boost_desc
+                checked: backend.bassBoostEnabled
+                onToggled: backend.setBassBoost(checked, backend.bassBoostLevel)
+            }
+
+            FormCard.FormComboBoxDelegate {
+                id: bassBoostLevelCombo
+                visible: backend.supportsBassBoost && backend.bassBoostEnabled
+                text: root.i18n.bass_boost_level
+                model: [1, 2, 3, 4, 5]
+                currentIndex: Math.max(0, Math.min(4, backend.bassBoostLevel - 1))
+                displayText: String(backend.bassBoostLevel)
+                onActivated: function(index) {
+                    backend.setBassBoost(true, index + 1)
+                }
+                Connections {
+                    target: backend
+                    function onStateChanged() { bassBoostLevelCombo.currentIndex = Math.max(0, Math.min(4, backend.bassBoostLevel - 1)) }
+                }
+            }
+
+            FormCard.FormDelegateSeparator {
+                visible: backend.supportsBassBoost && (backend.supportsSpatialAudio || backend.supportsNoiseCycle || backend.supportsGameMode || backend.supportsWearDetection)
+                above: backend.bassBoostEnabled ? bassBoostLevelCombo : bassBoostSwitch
+                below: backend.supportsSpatialAudio ? spatialSwitch : (backend.supportsNoiseCycle ? cycleCombo : (backend.supportsGameMode ? gameSwitch : wearSwitch))
+            }
+
+            FormCard.FormSwitchDelegate {
+                id: spatialSwitch
+                visible: backend.supportsSpatialAudio
+                text: root.i18n.spatial_title
+                description: root.i18n.spatial_desc
+                checked: backend.spatialAudio
+                onToggled: backend.setSpatialAudio(checked)
+            }
+
+            FormCard.FormDelegateSeparator {
+                visible: backend.supportsSpatialAudio && (backend.supportsNoiseCycle || backend.supportsGameMode || backend.supportsWearDetection)
+                above: spatialSwitch
                 below: backend.supportsNoiseCycle ? cycleCombo : (backend.supportsGameMode ? gameSwitch : wearSwitch)
             }
 

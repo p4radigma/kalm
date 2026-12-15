@@ -12,6 +12,8 @@
 #include <QJsonValue>
 #include <QStandardPaths>
 
+#include <algorithm>
+
 namespace kalm {
 
 namespace {
@@ -362,7 +364,8 @@ QJsonObject EarbudState::toJson() const {
         fullModeLabel = noiseModeLabel(*noiseMode);
         if (protocol == DeviceProtocol::VivoGaia ||
             protocol == DeviceProtocol::HuaweiSpp ||
-            protocol == DeviceProtocol::NothingSpp) {
+            protocol == DeviceProtocol::NothingSpp ||
+            protocol == DeviceProtocol::RealmeOppoTl) {
             if (*noiseMode == NoiseMode::Anc && !ancLbl.isEmpty()) {
                 fullModeLabel += QStringLiteral(" (%1)").arg(ancLbl);
             } else if (*noiseMode == NoiseMode::Transparency && transparencyEffect &&
@@ -384,6 +387,10 @@ QJsonObject EarbudState::toJson() const {
             eqLbl = huawei::eqPresetLabel(*audioEffect);
         } else if (protocol == DeviceProtocol::NothingSpp) {
             eqLbl = nothing::eqPresetLabel(*audioEffect, nothing::profileFor(deviceName));
+        } else if (protocol == DeviceProtocol::RealmeOppoTl) {
+            for (const auto& preset : realmeEqPresets()) {
+                if (preset.code == *audioEffect) eqLbl = trKey(preset.trKeyName);
+            }
         } else {
             eqLbl = audioEffectLabel(*audioEffect);
         }
@@ -407,6 +414,12 @@ QJsonObject EarbudState::toJson() const {
         {QStringLiteral("wear"), wear},
         {QStringLiteral("audio_effect"), optInt(audioEffect)},
         {QStringLiteral("audio_effect_label"), eqLbl.isEmpty() ? QJsonValue() : QJsonValue(eqLbl)},
+        {QStringLiteral("custom_eq_bass"), optInt(customEqBass)},
+        {QStringLiteral("custom_eq_mid"), optInt(customEqMid)},
+        {QStringLiteral("custom_eq_treble"), optInt(customEqTreble)},
+        {QStringLiteral("bass_boost"), optBool(bassBoostEnabled)},
+        {QStringLiteral("bass_boost_level"), optInt(bassBoostLevel)},
+        {QStringLiteral("spatial_audio"), optBool(spatialAudio)},
         {QStringLiteral("low_latency"), optBool(lowLatency)},
         {QStringLiteral("noise_cycle"), nc},
         {QStringLiteral("paired_devices"), devs},
@@ -669,6 +682,7 @@ QString applyFrameToState(const Frame& frame, EarbudState& state) {
 
     if (cmd == kCmdAckAudioEffect || cmd == kCmdReportAudioEffect) {
         if (p.size() >= 2 && static_cast<uint8_t>(p[0]) == 0) {
+            state.realmeEqSupported = true;
             state.audioEffect = static_cast<int>(static_cast<uint8_t>(p[1]));
             return QStringLiteral("audio_effect");
         }
@@ -744,6 +758,52 @@ std::optional<NoiseMode> decodeRealmeNoiseValue(uint8_t val) {
     return std::nullopt;
 }
 
+bool applyRealmeNoiseMask(uint8_t val, EarbudState& state) {
+    auto m = decodeRealmeNoiseValue(val);
+    if (!m) return false;
+    state.noiseMode = *m;
+    if (*m == NoiseMode::Anc) {
+        switch (val) {
+            case 0x10: state.noiseEffect = 0; break;
+            case 0x04: state.noiseEffect = 1; break;
+            case 0x08: state.noiseEffect = 2; break;
+            case 0x20: state.noiseEffect = 3; break;
+        }
+    }
+    return true;
+}
+
+bool parseRealmeWearTable(const QByteArray& p, int countOffset, EarbudState& state) {
+    if (countOffset >= p.size()) return false;
+    const int count = static_cast<uint8_t>(p[countOffset]);
+    for (int i = 0; i < count; ++i) {
+        const int off = countOffset + 1 + i * 2;
+        if (off + 2 > p.size()) break;
+        const uint8_t compId = static_cast<uint8_t>(p[off]);
+        const uint8_t flags = static_cast<uint8_t>(p[off + 1]);
+        const QString wearStr = (flags & 0x01) == 0 ? QStringLiteral("in_case")
+                                : (flags & 0x02) != 0 ? QStringLiteral("worn")
+                                                     : QStringLiteral("removed");
+        if (compId == 1) state.leftWear = wearStr;
+        else if (compId == 2) state.rightWear = wearStr;
+    }
+    return true;
+}
+
+QString applyRealmeSwitchPair(uint8_t featId, uint8_t val, EarbudState& state) {
+    const bool on = (val != 0);
+    if (featId == 0x04) {
+        state.wearDetection = on;
+        return QStringLiteral("wear_detection");
+    }
+    if (featId == 0x06 || featId == 0x28) {
+        state.lowLatency = on;
+        state.realmeGameModeFeatureId = featId;
+        return QStringLiteral("low_latency");
+    }
+    return {};
+}
+
 bool parseRealmeBatteryTable(const QByteArray& p, int countOffset, EarbudState& state) {
     if (countOffset >= p.size()) return false;
     const int count = static_cast<uint8_t>(p[countOffset]);
@@ -789,6 +849,18 @@ QString parseRealmeEventBody(int offset, const QByteArray& p, EarbudState& state
         return parseRealmeBatteryTable(p, dataOff, state) ? QStringLiteral("battery") : QStringLiteral("ignored");
     }
 
+    if (ev == 2 && rem >= 1) {
+        return parseRealmeWearTable(p, dataOff, state) ? QStringLiteral("wear_state") : QStringLiteral("ignored");
+    }
+
+    if (ev == 5 && rem >= 1) {
+        const auto value = static_cast<uint8_t>(p.back());
+        if (value <= 1) {
+            state.lowLatency = value == 1;
+            return QStringLiteral("low_latency");
+        }
+    }
+
     if (ev == 3 && rem >= 2) {
         // NotificationCommandManager.k(case 3):
         // rem == 2 -> [type, noiseValue] (action implicitly 1)
@@ -801,11 +873,8 @@ QString parseRealmeEventBody(int offset, const QByteArray& p, EarbudState& state
             action = static_cast<uint8_t>(p[dataOff]);
             noiseVal = static_cast<uint8_t>(p[dataOff + 2]);
         }
-        if (action == 1) {
-            if (auto m = decodeRealmeNoiseValue(noiseVal)) {
-                state.noiseMode = *m;
-                return QStringLiteral("noise_mode");
-            }
+        if (action == 1 && applyRealmeNoiseMask(noiseVal, state)) {
+            return QStringLiteral("noise_mode");
         }
         return QStringLiteral("ignored");
     }
@@ -906,10 +975,47 @@ QList<RealmeOppoFrame> parseRealmeOppoFrames(const QByteArray& data) {
     return dec.feed(data);
 }
 
-QByteArray buildRealmeSetNoise(NoiseMode mode, uint8_t seq) {
+bool realmeHasAncLevels(const QString& name) {
+    return name.contains(u"realme Buds Air7", Qt::CaseInsensitive) ||
+           name.contains(u"realme Buds Air 7", Qt::CaseInsensitive);
+}
+
+bool isRealmeEqPreset(int presetId) {
+    const auto& presets = realmeEqPresets();
+    return std::any_of(presets.begin(), presets.end(), [presetId](const PresetEntry& preset) {
+        return preset.code == presetId;
+    });
+}
+
+const std::vector<PresetEntry>& realmeAncLevelPresets() {
+    static const std::vector<PresetEntry> kList = {
+        {3, "anc_adaptive", "adaptive"},
+        {1, "anc_mild", "mild"},
+        {0, "anc_standard", "standard"},
+        {2, "anc_deep", "deep"},
+    };
+    return kList;
+}
+
+const std::vector<PresetEntry>& realmeEqPresets() {
+    static const std::vector<PresetEntry> kList = {
+        {0, "Pure Raw", "pure_raw"},
+        {1, "Deep Bass", "deep_bass"},
+        {2, "Pure Voice", "pure_voice"},
+        {3, "Pure Bass", "pure_bass"},
+    };
+    return kList;
+}
+
+QByteArray buildRealmeSetNoise(NoiseMode mode, uint8_t seq, std::optional<int> ancLevel) {
     uint8_t noiseStatus = 0x01;
-    if (mode == NoiseMode::Anc) noiseStatus = 0x08;
-    else if (mode == NoiseMode::Transparency) noiseStatus = 0x02;
+    if (mode == NoiseMode::Anc) {
+        constexpr uint8_t masks[] = {0x10, 0x04, 0x08, 0x20};
+        const int level = ancLevel.value_or(2);
+        noiseStatus = level >= 0 && level <= 3 ? masks[level] : masks[2];
+    } else if (mode == NoiseMode::Transparency) {
+        noiseStatus = 0x02;
+    }
     QByteArray payload(3, '\x01');
     payload[0] = '\x01';
     payload[1] = '\x01';
@@ -917,11 +1023,35 @@ QByteArray buildRealmeSetNoise(NoiseMode mode, uint8_t seq) {
     return buildRealmeOppoPacket(kTlCmdSetNoise, seq, payload);
 }
 
+QByteArray buildRealmeGetSwitches(uint8_t seq) {
+    // Wear detection and the two model-dependent game mode IDs.
+    return buildRealmeOppoPacket(kTlCmdGetSwitches, seq, QByteArray("\x03\x04\x06\x28", 4));
+}
+
+QByteArray buildRealmeSetFeature(uint8_t featId, bool enabled, uint8_t seq) {
+    QByteArray payload(2, '\x00');
+    payload[0] = static_cast<char>(featId);
+    payload[1] = static_cast<char>(enabled ? 0x01 : 0x00);
+    return buildRealmeOppoPacket(kTlCmdSetFeature, seq, payload);
+}
+
+QByteArray buildRealmeSetEqualizer(int presetId, uint8_t seq) {
+    return buildRealmeOppoPacket(kTlCmdSetEqualizer, seq, QByteArray(1, static_cast<char>(presetId & 0xFF)));
+}
+
+QByteArray buildRealmeFindEarbuds(bool ring, uint8_t seq) {
+    return buildRealmeOppoPacket(kTlCmdFindEarbuds, seq, QByteArray(1, static_cast<char>(ring ? 0x01 : 0x00)));
+}
+
 QString applyRealmeFrameToState(const RealmeOppoFrame& frame, EarbudState& state) {
     const QByteArray& p = frame.payload;
     const uint16_t cmd = frame.command;
 
     if (cmd == kTlRespGetCapabilities) {
+        if (p.size() >= 3 && p[0] == '\0') {
+            state.realmeFindSupported = (static_cast<uint8_t>(p[1]) & 0x20) != 0;
+            state.realmeEqSupported = (static_cast<uint8_t>(p[2]) & 0x04) != 0;
+        }
         return QStringLiteral("handshake");
     }
 
@@ -947,12 +1077,23 @@ QString applyRealmeFrameToState(const RealmeOppoFrame& frame, EarbudState& state
         return QStringLiteral("ignored");
     }
 
-    if (cmd == kTlRespGetNoise) {
-        // Valid NoiseReductionInfo requires >= 4 bytes: [status=0x00, action=0x01, type, noiseValue].
-        // A 2-byte [00 02] reply is an unsupported-command stub and must NEVER overwrite noiseMode!
+    if (cmd == kTlRespQueryWearState) {
+        if (p.size() >= 2 && static_cast<uint8_t>(p[0]) == 0) {
+            return parseRealmeWearTable(p, 1, state) ? QStringLiteral("wear_state") : QStringLiteral("ignored");
+        }
+        return QStringLiteral("ignored");
+    }
+
+    if (cmd == kTlRespGetNoise || cmd == kTlRespGetNoiseControl) {
+        // Valid NoiseReductionInfo: [status=0x00, action=0x01, type, noiseValue].
+        // A short 0x810B reply can contain a variant ID, such as [00 02] on the T300.
+        // Only the explicit 0x810C mode query may supply a one-byte mask.
         if (p.size() >= 4 && static_cast<uint8_t>(p[0]) == 0 && static_cast<uint8_t>(p[1]) == 1) {
-            if (auto m = decodeRealmeNoiseValue(static_cast<uint8_t>(p[3]))) {
-                state.noiseMode = *m;
+            if (applyRealmeNoiseMask(static_cast<uint8_t>(p[3]), state)) {
+                return QStringLiteral("noise_mode");
+            }
+        } else if (cmd == kTlRespGetNoiseControl && p.size() == 2 && static_cast<uint8_t>(p[0]) == 0) {
+            if (applyRealmeNoiseMask(static_cast<uint8_t>(p[1]), state)) {
                 return QStringLiteral("noise_mode");
             }
         }
@@ -984,27 +1125,59 @@ QString applyRealmeFrameToState(const RealmeOppoFrame& frame, EarbudState& state
     }
 
     if (cmd == kTlRespGetSwitches) {
-        // Payload: [00, count, (featId, status) * count]; featId 7 = Game Mode
+        // Payload: [00, count, (featId, status) * count]
         if (p.size() >= 2 && static_cast<uint8_t>(p[0]) == 0) {
             const int count = static_cast<uint8_t>(p[1]);
+            QString updated;
             for (int i = 0; i < count; ++i) {
                 const int off = 2 + i * 2;
                 if (off + 2 > p.size()) break;
-                if (static_cast<uint8_t>(p[off]) == 7) {
-                    state.lowLatency = (static_cast<uint8_t>(p[off + 1]) != 0);
-                    return QStringLiteral("low_latency");
-                }
+                const QString res = applyRealmeSwitchPair(
+                    static_cast<uint8_t>(p[off]), static_cast<uint8_t>(p[off + 1]), state);
+                if (!res.isEmpty()) updated = res;
             }
+            if (!updated.isEmpty()) return updated;
         }
         return QStringLiteral("ignored");
     }
 
-    if (cmd == kTlCmdNotification || cmd == kTlRespNotification) {
+    if (cmd == kTlNotifyFeatureChanged) {
+        if (p.size() >= 2) {
+            const QString res = applyRealmeSwitchPair(
+                static_cast<uint8_t>(p[0]), static_cast<uint8_t>(p[1]), state);
+            if (!res.isEmpty()) return res;
+        }
+        return QStringLiteral("ignored");
+    }
+
+    if (cmd == kTlRespGetEqualizer) {
+        if (p.size() >= 2 && static_cast<uint8_t>(p[0]) == 0) {
+            state.realmeEqSupported = true;
+            state.audioEffect = static_cast<int>(static_cast<uint8_t>(p[1]));
+            return QStringLiteral("audio_effect");
+        }
+        return QStringLiteral("ignored");
+    }
+
+    if (cmd == kTlNotifyEqChanged) {
+        if (!p.isEmpty()) {
+            state.audioEffect = static_cast<int>(static_cast<uint8_t>(p[0]));
+            return QStringLiteral("audio_effect");
+        }
+        return QStringLiteral("ignored");
+    }
+
+    if (cmd == kTlRespSetFeature || cmd == kTlRespSetEqualizer || cmd == kTlRespFindEarbuds) {
+        if (!p.isEmpty() && static_cast<uint8_t>(p[0]) == 0) {
+            return QStringLiteral("ack");
+        }
+        return QStringLiteral("ignored");
+    }
+
+    if (cmd == kTlCmdNotification) {
         // Push event: event 0x03 = ANC changed on earbud stem; also trigger snapshot refresh
         if (p.size() >= 2 && static_cast<uint8_t>(p[0]) == 0x03) {
-            if (auto m = decodeRealmeNoiseValue(static_cast<uint8_t>(p.back()))) {
-                state.noiseMode = *m;
-            }
+            applyRealmeNoiseMask(static_cast<uint8_t>(p.back()), state);
         }
         return QStringLiteral("event_refresh");
     }

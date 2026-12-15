@@ -111,7 +111,7 @@ void printStatusHuman(const QJsonObject& data) {
 
     const QString protoStr = data.value(QStringLiteral("protocol")).toString(QStringLiteral("vivo_gaia"));
     const bool hasSubModes =
-        (protoStr == u"vivo_gaia" || protoStr == u"huawei_spp" || protoStr == u"nothing_spp");
+        (protoStr == u"vivo_gaia" || protoStr == u"huawei_spp" || protoStr == u"nothing_spp" || protoStr == u"realme_tl");
     QString mode = QStringLiteral("—");
     if (auto nm = kalm::parseNoiseModeStr(data.value(QStringLiteral("noise_mode")).toString())) {
         mode = kalm::noiseModeLabel(*nm);
@@ -775,6 +775,22 @@ int main(int argc, char** argv) {
                     throw std::runtime_error(
                         QStringLiteral("Unknown Nothing/CMF EQ preset '%1'.").arg(positional[1]).toStdString());
                 }
+            } else if (const QString name = resolveCliTargetName(reg, deviceQuery).toLower();
+                       name.contains(u"realme") || name.contains(u"oppo") || name.contains(u"oneplus")) {
+                const QString k = positional[1].trimmed().toLower();
+                const auto& presets = kalm::realmeEqPresets();
+                const auto it = std::find_if(presets.begin(), presets.end(), [&](const kalm::PresetEntry& entry) {
+                    const QString label = QString::fromLatin1(entry.trKeyName).toLower();
+                    return k == QLatin1String(entry.slug) || k == label || k == QString::number(entry.code) ||
+                           (k == u"standard" && entry.code == 0) || (k == u"vocal" && entry.code == 2) ||
+                           (k == u"bass" && entry.code == 1);
+                });
+                if (it == presets.end()) {
+                    throw std::runtime_error(
+                        "Unknown realme/OPPO EQ preset. Use pure_raw, deep_bass, pure_voice or pure_bass.");
+                }
+                targetCode = it->code;
+                targetLabel = kalm::trKey(it->trKeyName);
             } else {
                 const auto eff = parseEqPreset(positional[1]);
                 if (!eff) {

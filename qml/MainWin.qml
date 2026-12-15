@@ -577,7 +577,7 @@ ApplicationWindow {
 
             // ---- 4. Sound & Controls Section ----
             Label {
-                visible: backend.connected && (backend.supportsEq || backend.supportsNoiseCycle || backend.supportsGameMode || backend.supportsWearDetection)
+                visible: backend.connected && (backend.supportsEq || backend.supportsCustomEq || backend.supportsBassBoost || backend.supportsSpatialAudio || backend.supportsNoiseCycle || backend.supportsGameMode || backend.supportsWearDetection)
                 text: root.i18n.section_sound
                 font.pixelSize: 13
                 font.weight: Font.DemiBold
@@ -588,7 +588,7 @@ ApplicationWindow {
             }
 
             Rectangle {
-                visible: backend.connected && (backend.supportsEq || backend.supportsNoiseCycle || backend.supportsGameMode || backend.supportsWearDetection)
+                visible: backend.connected && (backend.supportsEq || backend.supportsCustomEq || backend.supportsBassBoost || backend.supportsSpatialAudio || backend.supportsNoiseCycle || backend.supportsGameMode || backend.supportsWearDetection)
                 Layout.fillWidth: true
                 implicitHeight: soundCol.implicitHeight + 28
                 radius: 12
@@ -638,7 +638,131 @@ ApplicationWindow {
                     }
 
                     Rectangle {
-                        visible: backend.supportsEq && (backend.supportsNoiseCycle || backend.supportsGameMode || backend.supportsWearDetection)
+                        visible: backend.supportsEq && ((backend.supportsCustomEq && backend.isCustomEqSelected) || backend.supportsBassBoost || backend.supportsSpatialAudio || backend.supportsNoiseCycle || backend.supportsGameMode || backend.supportsWearDetection)
+                        height: 1
+                        Layout.fillWidth: true
+                        color: root.cardBorder
+                    }
+
+                    ColumnLayout {
+                        visible: backend.supportsCustomEq && backend.isCustomEqSelected
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label { text: root.i18n.custom_eq_bass; color: root.textPrimary; Layout.minimumWidth: 130 }
+                            Slider {
+                                id: eqBassWin
+                                Layout.fillWidth: true
+                                from: -6; to: 6; stepSize: 1; snapMode: Slider.SnapAlways
+                                value: backend.customEqBass
+                                onPressedChanged: if (!pressed) backend.setCustomEq(Math.round(value), backend.customEqMid, backend.customEqTreble)
+                                Connections { target: backend; function onStateChanged() { if (!eqBassWin.pressed) eqBassWin.value = backend.customEqBass } }
+                            }
+                            Label { text: (Math.round(eqBassWin.value) > 0 ? "+" : "") + Math.round(eqBassWin.value) + " dB"; color: root.textSecondary; Layout.minimumWidth: 46 }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label { text: root.i18n.custom_eq_mid; color: root.textPrimary; Layout.minimumWidth: 130 }
+                            Slider {
+                                id: eqMidWin
+                                Layout.fillWidth: true
+                                from: -6; to: 6; stepSize: 1; snapMode: Slider.SnapAlways
+                                value: backend.customEqMid
+                                onPressedChanged: if (!pressed) backend.setCustomEq(backend.customEqBass, Math.round(value), backend.customEqTreble)
+                                Connections { target: backend; function onStateChanged() { if (!eqMidWin.pressed) eqMidWin.value = backend.customEqMid } }
+                            }
+                            Label { text: (Math.round(eqMidWin.value) > 0 ? "+" : "") + Math.round(eqMidWin.value) + " dB"; color: root.textSecondary; Layout.minimumWidth: 46 }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Label { text: root.i18n.custom_eq_treble; color: root.textPrimary; Layout.minimumWidth: 130 }
+                            Slider {
+                                id: eqTrebleWin
+                                Layout.fillWidth: true
+                                from: -6; to: 6; stepSize: 1; snapMode: Slider.SnapAlways
+                                value: backend.customEqTreble
+                                onPressedChanged: if (!pressed) backend.setCustomEq(backend.customEqBass, backend.customEqMid, Math.round(value))
+                                Connections { target: backend; function onStateChanged() { if (!eqTrebleWin.pressed) eqTrebleWin.value = backend.customEqTreble } }
+                            }
+                            Label { text: (Math.round(eqTrebleWin.value) > 0 ? "+" : "") + Math.round(eqTrebleWin.value) + " dB"; color: root.textSecondary; Layout.minimumWidth: 46 }
+                        }
+                    }
+
+                    Rectangle {
+                        visible: backend.supportsCustomEq && backend.isCustomEqSelected && (backend.supportsBassBoost || backend.supportsSpatialAudio || backend.supportsNoiseCycle || backend.supportsGameMode || backend.supportsWearDetection)
+                        height: 1
+                        Layout.fillWidth: true
+                        color: root.cardBorder
+                    }
+
+                    ColumnLayout {
+                        visible: backend.supportsBassBoost
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label { text: root.i18n.bass_boost_title; color: root.textPrimary; font.weight: Font.Medium }
+                                Label { text: root.i18n.bass_boost_desc; color: root.textSecondary; font.pixelSize: 12; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                            }
+                            Switch {
+                                checked: backend.bassBoostEnabled
+                                onToggled: backend.setBassBoost(checked, backend.bassBoostLevel)
+                            }
+                        }
+
+                        RowLayout {
+                            visible: backend.bassBoostEnabled
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Label {
+                                text: root.i18n.bass_boost_level + ": " + Math.round(bassSliderWin.value)
+                                color: root.textSecondary
+                                font.pixelSize: 12
+                                Layout.minimumWidth: 120
+                            }
+                            Slider {
+                                id: bassSliderWin
+                                Layout.fillWidth: true
+                                from: 1; to: 5; stepSize: 1; snapMode: Slider.SnapAlways
+                                value: backend.bassBoostLevel
+                                onPressedChanged: if (!pressed) backend.setBassBoost(true, Math.round(value))
+                                Connections { target: backend; function onStateChanged() { if (!bassSliderWin.pressed) bassSliderWin.value = backend.bassBoostLevel } }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        visible: backend.supportsBassBoost && (backend.supportsSpatialAudio || backend.supportsNoiseCycle || backend.supportsGameMode || backend.supportsWearDetection)
+                        height: 1
+                        Layout.fillWidth: true
+                        color: root.cardBorder
+                    }
+
+                    RowLayout {
+                        visible: backend.supportsSpatialAudio
+                        Layout.fillWidth: true
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label { text: root.i18n.spatial_title; color: root.textPrimary; font.weight: Font.Medium }
+                            Label { text: root.i18n.spatial_desc; color: root.textSecondary; font.pixelSize: 12; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                        }
+                        Switch {
+                            checked: backend.spatialAudio
+                            onToggled: backend.setSpatialAudio(checked)
+                        }
+                    }
+
+                    Rectangle {
+                        visible: backend.supportsSpatialAudio && (backend.supportsNoiseCycle || backend.supportsGameMode || backend.supportsWearDetection)
                         height: 1
                         Layout.fillWidth: true
                         color: root.cardBorder

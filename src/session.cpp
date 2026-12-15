@@ -208,15 +208,25 @@ SessionCapabilities KalmSession::capabilities() const {
     SessionCapabilities caps;
     DeviceProtocol proto;
     QString name;
+    bool connected;
+    bool realmeEqSupported;
+    bool realmeFindSupported;
+    bool realmeGameSupported;
+    bool realmeWearSupported;
     {
         QMutexLocker lock(&m_lock);
         proto = m_protocol;
         name = m_modelName;
+        connected = m_state.connected;
+        realmeEqSupported = connected && m_state.realmeEqSupported;
+        realmeFindSupported = connected && m_state.realmeFindSupported;
+        realmeGameSupported = connected && m_state.lowLatency.has_value();
+        realmeWearSupported = connected && m_state.wearDetection.has_value();
     }
     if (name.isEmpty()) {
         if (auto active = m_registry.getActive()) {
             name = active->name;
-            if (!m_state.connected) {
+            if (!connected) {
                 proto = guessProtocolFromIdentity(name);
             }
         }
@@ -233,6 +243,9 @@ SessionCapabilities KalmSession::capabilities() const {
         caps.ancLevels = profile.ancLevels && caps.ancLevelList.size() > 1;
         caps.transparency = false;
         caps.equalizer = profile.equalizer;
+        caps.customEq = profile.customEq;
+        caps.bassBoost = profile.bassBoost;
+        caps.spatialAudio = profile.spatialAudio;
         caps.gameMode = profile.lowLatency;
         caps.wearDetection = profile.inEarDetection;
         caps.noiseCycle = false;
@@ -265,15 +278,21 @@ SessionCapabilities KalmSession::capabilities() const {
     if (proto == DeviceProtocol::RealmeOppoTl) {
         caps.protocol = DeviceProtocol::RealmeOppoTl;
         caps.profileLabel = QStringLiteral("realme / OPPO Link");
-        caps.ancLevels = false;
+        caps.ancLevels = realmeHasAncLevels(name);
         caps.transparency = false;
-        caps.equalizer = false;
-        caps.gameMode = false;
-        caps.wearDetection = false;
+        caps.equalizer = realmeEqSupported;
+        caps.gameMode = realmeGameSupported;
+        caps.wearDetection = realmeWearSupported;
         caps.noiseCycle = false;
         caps.multipoint = false;
-        caps.findDevice = false;
+        caps.findDevice = realmeFindSupported;
         caps.probe = true;
+        if (caps.ancLevels) {
+            for (const auto& a : realmeAncLevelPresets()) caps.ancLevelList.append(a);
+        }
+        if (caps.equalizer) {
+            for (const auto& e : realmeEqPresets()) caps.eqList.append(e);
+        }
         return caps;
     }
 
@@ -495,6 +514,7 @@ std::optional<RealmeOppoFrame> KalmSession::sendAndWaitRealme(
     const QByteArray& packet,
     std::function<bool(const RealmeOppoFrame&)> pred,
     int timeoutMs) {
+    QMutexLocker commandLock(&m_realmeCommandMtx);
     auto waiter = std::make_shared<RealmeWaiter>();
     waiter->pred = std::move(pred);
     {
@@ -644,6 +664,15 @@ bool KalmSession::refresh() {
              }) {
             ok = sendRaw(pkt) || ok;
         }
+        if (nProf.customEq) {
+            ok = sendRaw(nothing::buildQueryCustomEq(nextNothingOpId())) || ok;
+        }
+        if (nProf.bassBoost) {
+            ok = sendRaw(nothing::buildQueryBassBoost(nextNothingOpId())) || ok;
+        }
+        if (nProf.spatialAudio) {
+            ok = sendRaw(nothing::buildQuerySpatialAudio(nextNothingOpId())) || ok;
+        }
         return ok;
     }
 
@@ -668,9 +697,12 @@ bool KalmSession::refresh() {
         for (const QByteArray& pkt : {
                  buildRealmeOppoPacket(kTlCmdGetFirmware, 0, {}),
                  buildRealmeOppoPacket(kTlCmdGetBattery, 0, {}),
+                 buildRealmeOppoPacket(kTlCmdQueryWearState, 0, {}),
                  buildRealmeOppoPacket(kTlCmdQueryNotify, 0, QByteArray("\x03", 1)),
+                 buildRealmeOppoPacket(kTlCmdGetNoiseControl, 0, QByteArray("\x01\x01", 2)),
                  buildRealmeOppoPacket(kTlCmdGetNoise, 0, {}),
-                 buildRealmeOppoPacket(kTlCmdGetSwitches, 0, QByteArray("\x04\x05\x06\x07", 4)),
+                 buildRealmeOppoPacket(kTlCmdGetEqualizer, 0, {}),
+                 buildRealmeGetSwitches(0),
              }) {
             ok = sendRaw(pkt) || ok;
         }
@@ -767,8 +799,12 @@ bool KalmSession::setNoiseMode(NoiseMode mode,
     }
 
     if (proto == DeviceProtocol::RealmeOppoTl) {
+        const bool hasLevels = capabilities().ancLevels;
+        if (mode == NoiseMode::Anc && ancLevel &&
+            (*ancLevel < 0 || *ancLevel > 3 || (!hasLevels && *ancLevel != 2))) return false;
+        const int level = hasLevels ? effAnc.value_or(2) : 2;
         const auto ack = sendAndWaitRealme(
-            buildRealmeSetNoise(mode, 0),
+            buildRealmeSetNoise(mode, 0, level),
             [](const RealmeOppoFrame& f) {
                 return (f.command == kTlRespSetNoise && !f.payload.isEmpty() &&
                         static_cast<uint8_t>(f.payload[0]) == 0);
@@ -778,6 +814,9 @@ bool KalmSession::setNoiseMode(NoiseMode mode,
             {
                 QMutexLocker lock(&m_lock);
                 m_state.noiseMode = mode;
+                if (mode == NoiseMode::Anc) {
+                    m_state.noiseEffect = level;
+                }
             }
             emitState();
             return true;
@@ -867,6 +906,25 @@ bool KalmSession::setAudioEffect(int effectId) {
             },
             huawei::buildQueryEqualizer());
     }
+    if (proto == DeviceProtocol::RealmeOppoTl) {
+        if (!capabilities().equalizer || !isRealmeEqPreset(effectId)) return false;
+        const auto ack = sendAndWaitRealme(
+            buildRealmeSetEqualizer(effectId, 0),
+            [](const RealmeOppoFrame& f) {
+                return f.command == kTlRespSetEqualizer && !f.payload.isEmpty() &&
+                       static_cast<uint8_t>(f.payload[0]) == 0;
+            },
+            2200);
+        if (ack) {
+            {
+                QMutexLocker lock(&m_lock);
+                m_state.audioEffect = effectId;
+            }
+            emitState();
+            return true;
+        }
+        return false;
+    }
     if (proto != DeviceProtocol::VivoGaia) return false;
     return sendAndWait(
                buildSetAudioEffect(effectId, p),
@@ -876,6 +934,88 @@ bool KalmSession::setAudioEffect(int effectId) {
                },
                1800)
         .has_value();
+}
+
+bool KalmSession::setCustomEq(int bassDb, int midDb, int trebleDb) {
+    {
+        QMutexLocker lock(&m_lock);
+        if (m_protocol != DeviceProtocol::NothingSpp || !m_nothingProfile.customEq) return false;
+    }
+    const int b = std::clamp(bassDb, -6, 6);
+    const int m = std::clamp(midDb, -6, 6);
+    const int t = std::clamp(trebleDb, -6, 6);
+    const uint8_t opId = nextNothingOpId();
+    const auto ack = sendAndWaitNothing(
+        nothing::buildSetCustomEq(b, m, t, opId),
+        [opId](const nothing::Packet& pkt) {
+            return pkt.opId == opId && (pkt.command == nothing::kAckCustomEq ||
+                                        pkt.command == nothing::kRespCustomEq);
+        },
+        2000);
+    if (ack) {
+        {
+            QMutexLocker lock(&m_lock);
+            m_state.customEqBass = b;
+            m_state.customEqMid = m;
+            m_state.customEqTreble = t;
+        }
+        emitState();
+        sendRaw(nothing::buildQueryCustomEq(nextNothingOpId()));
+        return true;
+    }
+    return false;
+}
+
+bool KalmSession::setBassBoost(bool enabled, int level) {
+    {
+        QMutexLocker lock(&m_lock);
+        if (m_protocol != DeviceProtocol::NothingSpp || !m_nothingProfile.bassBoost) return false;
+    }
+    const int clamped = std::clamp(level, 1, 5);
+    const uint8_t opId = nextNothingOpId();
+    const auto ack = sendAndWaitNothing(
+        nothing::buildSetBassBoost(enabled, clamped, opId),
+        [opId](const nothing::Packet& pkt) {
+            return pkt.opId == opId && (pkt.command == nothing::kAckBassBoost ||
+                                        pkt.command == nothing::kRespBassBoost);
+        },
+        2000);
+    if (ack) {
+        {
+            QMutexLocker lock(&m_lock);
+            m_state.bassBoostEnabled = enabled;
+            m_state.bassBoostLevel = clamped;
+        }
+        emitState();
+        sendRaw(nothing::buildQueryBassBoost(nextNothingOpId()));
+        return true;
+    }
+    return false;
+}
+
+bool KalmSession::setSpatialAudio(bool enabled) {
+    {
+        QMutexLocker lock(&m_lock);
+        if (m_protocol != DeviceProtocol::NothingSpp || !m_nothingProfile.spatialAudio) return false;
+    }
+    const uint8_t opId = nextNothingOpId();
+    const auto ack = sendAndWaitNothing(
+        nothing::buildSetSpatialAudio(enabled, opId),
+        [opId](const nothing::Packet& pkt) {
+            return pkt.opId == opId && (pkt.command == nothing::kAckSpatialAudio ||
+                                        pkt.command == nothing::kRespSpatialAudio);
+        },
+        2000);
+    if (ack) {
+        {
+            QMutexLocker lock(&m_lock);
+            m_state.spatialAudio = enabled;
+        }
+        emitState();
+        sendRaw(nothing::buildQuerySpatialAudio(nextNothingOpId()));
+        return true;
+    }
+    return false;
 }
 
 bool KalmSession::setLowLatency(bool enabled) {
@@ -915,6 +1055,30 @@ bool KalmSession::setLowLatency(bool enabled) {
                        (pkt.paramByte(2) != 0) == enabled;
             },
             huawei::buildQueryLowLatency());
+    }
+    if (proto == DeviceProtocol::RealmeOppoTl) {
+        uint8_t featId = 0x06;
+        {
+            QMutexLocker lock(&m_lock);
+            if (!m_state.lowLatency.has_value()) return false;
+            featId = static_cast<uint8_t>(m_state.realmeGameModeFeatureId);
+        }
+        const auto ack = sendAndWaitRealme(
+            buildRealmeSetFeature(featId, enabled, 0),
+            [](const RealmeOppoFrame& f) {
+                return f.command == kTlRespSetFeature && !f.payload.isEmpty() &&
+                       static_cast<uint8_t>(f.payload[0]) == 0;
+            },
+            2200);
+        if (ack) {
+            {
+                QMutexLocker lock(&m_lock);
+                m_state.lowLatency = enabled;
+            }
+            emitState();
+            return true;
+        }
+        return false;
     }
     if (proto != DeviceProtocol::VivoGaia) return false;
     return sendAndWait(
@@ -963,6 +1127,25 @@ bool KalmSession::setWearDetection(bool enabled) {
                        (pkt.paramByte(1) != 0) == enabled;
             },
             huawei::buildQueryAutoPause());
+    }
+    if (proto == DeviceProtocol::RealmeOppoTl) {
+        if (!capabilities().wearDetection) return false;
+        const auto ack = sendAndWaitRealme(
+            buildRealmeSetFeature(0x04, enabled, 0),
+            [](const RealmeOppoFrame& f) {
+                return f.command == kTlRespSetFeature && !f.payload.isEmpty() &&
+                       static_cast<uint8_t>(f.payload[0]) == 0;
+            },
+            2200);
+        if (ack) {
+            {
+                QMutexLocker lock(&m_lock);
+                m_state.wearDetection = enabled;
+            }
+            emitState();
+            return true;
+        }
+        return false;
     }
     if (proto != DeviceProtocol::VivoGaia) return false;
     return sendAndWait(
@@ -1057,6 +1240,17 @@ bool KalmSession::findEarbuds(bool ring) {
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
         const bool okRight = sendRingOne(0x03, ring);
         return okLeft || okRight;
+    }
+    if (proto == DeviceProtocol::RealmeOppoTl) {
+        if (!capabilities().findDevice) return false;
+        return sendAndWaitRealme(
+                   buildRealmeFindEarbuds(ring, 0),
+                   [](const RealmeOppoFrame& f) {
+                       return f.command == kTlRespFindEarbuds && !f.payload.isEmpty() &&
+                              static_cast<uint8_t>(f.payload[0]) == 0;
+                   },
+                   2200)
+            .has_value();
     }
     if (proto != DeviceProtocol::VivoGaia) return false;
     return sendAndWait(
@@ -1208,6 +1402,14 @@ void KalmSession::runLoop() {
             m_hwDcCount = 0;
             m_state.connected = true;
             m_state.protocol = proto;
+            if (proto == DeviceProtocol::RealmeOppoTl) {
+                m_state.realmeEqSupported = false;
+                m_state.realmeFindSupported = false;
+                m_state.realmeGameModeFeatureId = 0x06;
+                m_state.lowLatency.reset();
+                m_state.wearDetection.reset();
+                m_state.audioEffect.reset();
+            }
             m_state.deviceName = chosen->displayName();
             m_state.deviceMac = chosen->mac;
         }
@@ -1241,8 +1443,12 @@ void KalmSession::runLoop() {
         } else {
             // Subscribe to Battery (1), Wear (2), and Noise/ANC (3) live notifications
             sendRaw(buildRealmeOppoPacket(kTlCmdGetNotifyCaps, 0, {}));
-            for (uint8_t evId : {uint8_t(1), uint8_t(2), uint8_t(3)}) {
-                sendRaw(buildRealmeOppoPacket(kTlCmdRegNotify, 0, QByteArray(1, static_cast<char>(evId))));
+            if (realmeHasAncLevels(rawBtName)) {
+                sendRaw(buildRealmeOppoPacket(kTlCmdRegNotifyBatch, 0, QByteArray("\x04\x01\x02\x03\x05", 5)));
+            } else {
+                for (uint8_t evId : {uint8_t(1), uint8_t(2), uint8_t(3)}) {
+                    sendRaw(buildRealmeOppoPacket(kTlCmdRegNotify, 0, QByteArray(1, static_cast<char>(evId))));
+                }
             }
             refresh();
         }
@@ -1672,6 +1878,23 @@ QJsonObject IpcServer::dispatch(const QJsonObject& req) {
         const bool ok = m_session.setLowLatency(req.value(QStringLiteral("enabled")).toBool());
         return QJsonObject{{QStringLiteral("ok"), ok}, {QStringLiteral("state"), m_session.snapshot().toJson()}};
     }
+    if (cmd == u"set_custom_eq") {
+        const bool ok = m_session.setCustomEq(
+            req.value(QStringLiteral("bass")).toInt(0),
+            req.value(QStringLiteral("mid")).toInt(0),
+            req.value(QStringLiteral("treble")).toInt(0));
+        return QJsonObject{{QStringLiteral("ok"), ok}, {QStringLiteral("state"), m_session.snapshot().toJson()}};
+    }
+    if (cmd == u"set_bass_boost") {
+        const bool ok = m_session.setBassBoost(
+            req.value(QStringLiteral("enabled")).toBool(),
+            req.value(QStringLiteral("level")).toInt(3));
+        return QJsonObject{{QStringLiteral("ok"), ok}, {QStringLiteral("state"), m_session.snapshot().toJson()}};
+    }
+    if (cmd == u"set_spatial") {
+        const bool ok = m_session.setSpatialAudio(req.value(QStringLiteral("enabled")).toBool());
+        return QJsonObject{{QStringLiteral("ok"), ok}, {QStringLiteral("state"), m_session.snapshot().toJson()}};
+    }
     if (cmd == u"probe") {
         const QString q = req.value(QStringLiteral("device")).toString();
         const int listenSec = req.value(QStringLiteral("listen")).toInt(0);
@@ -1867,6 +2090,7 @@ bool recvUntilNothing(SocketHandle fd, nothing::Decoder& dec, EarbudState& state
 
 struct OneshotContext {
     RfcommConnection conn;
+    QString rawName;
     WireProfile vivoProfile;
     huawei::ModelProfile hwProfile;
     nothing::ModelProfile nothingProfile;
@@ -1883,6 +2107,7 @@ QJsonObject runOneshot(DeviceRegistry& reg, const QString& query, Fn&& action) {
     const QString btName = !t.rawName.isEmpty() ? t.rawName : t.displayName;
     OneshotContext ctx{
         openEarbudRfcomm(t.mac, t.devPath, btName, t.uuids, 3000),
+        btName,
         selectProfile(btName),
         huawei::profileFor(btName),
         nothing::profileFor(btName),
@@ -1937,6 +2162,15 @@ QJsonObject oneshotStatus(DeviceRegistry& reg, const QString& deviceQuery) {
                  }) {
                 sendAll(fd, pkt);
             }
+            if (ctx.nothingProfile.customEq) {
+                sendAll(fd, nothing::buildQueryCustomEq(op++));
+            }
+            if (ctx.nothingProfile.bassBoost) {
+                sendAll(fd, nothing::buildQueryBassBoost(op++));
+            }
+            if (ctx.nothingProfile.spatialAudio) {
+                sendAll(fd, nothing::buildQuerySpatialAudio(op++));
+            }
             recvUntilNothing(fd, ctx.nothingDec, ctx.state, ctx.nothingProfile,
                              [](const nothing::Packet&) { return false; }, 1400);
             return;
@@ -1963,17 +2197,20 @@ QJsonObject oneshotStatus(DeviceRegistry& reg, const QString& deviceQuery) {
         if (ctx.conn.protocol == DeviceProtocol::RealmeOppoTl) {
             sendAll(fd, buildRealmeOppoPacket(kTlCmdGetFirmware, 0, {}));
             sendAll(fd, buildRealmeOppoPacket(kTlCmdGetBattery, 0, {}));
+            sendAll(fd, buildRealmeOppoPacket(kTlCmdQueryWearState, 0, {}));
             sendAll(fd, buildRealmeOppoPacket(kTlCmdQueryNotify, 0, QByteArray("\x03", 1)));
+            sendAll(fd, buildRealmeOppoPacket(kTlCmdGetNoiseControl, 0, QByteArray("\x01\x01", 2)));
             sendAll(fd, buildRealmeOppoPacket(kTlCmdGetNoise, 0, {}));
-            sendAll(fd, buildRealmeOppoPacket(kTlCmdGetSwitches, 0, QByteArray("\x04\x05\x06\x07", 4)));
+            if (ctx.state.realmeEqSupported) sendAll(fd, buildRealmeOppoPacket(kTlCmdGetEqualizer, 0, {}));
+            sendAll(fd, buildRealmeGetSwitches(0));
             QList<uint16_t> seen;
             recvUntilRealme(
                 fd, ctx.realmeDec, ctx.state,
                 [&](const RealmeOppoFrame& f) {
                     if (!seen.contains(f.command)) seen.append(f.command);
-                    return seen.contains(kTlRespGetBattery) &&
-                           (seen.contains(kTlRespQueryNotify) || seen.contains(kTlRespGetNoise)) &&
-                           seen.contains(kTlRespGetFirmware);
+                    return seen.contains(kTlRespGetBattery) && ctx.state.noiseMode.has_value() &&
+                           seen.contains(kTlRespGetFirmware) && seen.contains(kTlRespGetSwitches) &&
+                           (!ctx.state.realmeEqSupported || seen.contains(kTlRespGetEqualizer));
                 },
                 1200);
             return;
@@ -2058,8 +2295,14 @@ QJsonObject oneshotSetNoise(DeviceRegistry& reg, NoiseMode mode,
         }
 
         if (ctx.conn.protocol == DeviceProtocol::RealmeOppoTl) {
+            const bool hasLevels = realmeHasAncLevels(ctx.rawName);
+            if (mode == NoiseMode::Anc && ancLevel &&
+                (*ancLevel < 0 || *ancLevel > 3 || (!hasLevels && *ancLevel != 2))) {
+                throw std::runtime_error(trKey("err_mode_unconfirmed").toStdString());
+            }
+            const int level = ancLevel.value_or(2);
             sendAll(fd, buildRealmeOppoPacket(kTlCmdGetBattery, 0, {}));
-            sendAll(fd, buildRealmeSetNoise(mode, 0));
+            sendAll(fd, buildRealmeSetNoise(mode, 0, level));
             const bool ok = recvUntilRealme(
                 fd, ctx.realmeDec, ctx.state,
                 [](const RealmeOppoFrame& f) {
@@ -2069,6 +2312,7 @@ QJsonObject oneshotSetNoise(DeviceRegistry& reg, NoiseMode mode,
                 2200);
             if (!ok) throw std::runtime_error(trKey("err_mode_unconfirmed").toStdString());
             ctx.state.noiseMode = mode;
+            if (mode == NoiseMode::Anc) ctx.state.noiseEffect = level;
             return;
         }
 
@@ -2156,6 +2400,7 @@ QJsonObject oneshotToggleNoise(DeviceRegistry& reg, const QList<NoiseMode>& cycl
         if (ctx.conn.protocol == DeviceProtocol::RealmeOppoTl) {
             sendAll(fd, buildRealmeOppoPacket(kTlCmdGetBattery, 0, {}));
             sendAll(fd, buildRealmeOppoPacket(kTlCmdQueryNotify, 0, QByteArray("\x03", 1)));
+            sendAll(fd, buildRealmeOppoPacket(kTlCmdGetNoiseControl, 0, QByteArray("\x01\x01", 2)));
             sendAll(fd, buildRealmeOppoPacket(kTlCmdGetNoise, 0, {}));
             recvUntilRealme(
                 fd, ctx.realmeDec, ctx.state,
@@ -2166,7 +2411,8 @@ QJsonObject oneshotToggleNoise(DeviceRegistry& reg, const QList<NoiseMode>& cycl
                 const qsizetype idx = order.indexOf(*ctx.state.noiseMode);
                 if (idx >= 0) nxt = order[(idx + 1) % order.size()];
             }
-            sendAll(fd, buildRealmeSetNoise(nxt, 0));
+            const int level = realmeHasAncLevels(ctx.rawName) ? ctx.state.noiseEffect.value_or(2) : 2;
+            sendAll(fd, buildRealmeSetNoise(nxt, 0, level));
             const bool ok = recvUntilRealme(
                 fd, ctx.realmeDec, ctx.state,
                 [](const RealmeOppoFrame& f) {
@@ -2176,6 +2422,7 @@ QJsonObject oneshotToggleNoise(DeviceRegistry& reg, const QList<NoiseMode>& cycl
                 2200);
             if (!ok) throw std::runtime_error(trKey("err_mode_unconfirmed").toStdString());
             ctx.state.noiseMode = nxt;
+            if (nxt == NoiseMode::Anc) ctx.state.noiseEffect = level;
             return;
         }
 
@@ -2232,6 +2479,18 @@ QJsonObject oneshotSetEq(DeviceRegistry& reg, int effectId, const QString& devic
             if (!ok) throw std::runtime_error("EQ change unconfirmed.");
             return;
         }
+        if (ctx.conn.protocol == DeviceProtocol::RealmeOppoTl &&
+            ctx.state.realmeEqSupported && isRealmeEqPreset(effectId)) {
+            sendAll(fd, buildRealmeSetEqualizer(effectId, 0));
+            const bool ok = recvUntilRealme(
+                fd, ctx.realmeDec, ctx.state,
+                [](const RealmeOppoFrame& f) {
+                    return f.command == kTlRespSetEqualizer && !f.payload.isEmpty() && f.payload[0] == '\0';
+                }, 2200);
+            if (!ok) throw std::runtime_error("EQ change unconfirmed.");
+            ctx.state.audioEffect = effectId;
+            return;
+        }
         if (ctx.conn.protocol != DeviceProtocol::VivoGaia) {
             throw std::runtime_error("EQ presets are not supported on this device.");
         }
@@ -2272,6 +2531,22 @@ QJsonObject oneshotSetGame(DeviceRegistry& reg, bool enabled, const QString& dev
                 },
                 huawei::buildQueryLowLatency());
             if (!ok) throw std::runtime_error("Game mode change unconfirmed.");
+            return;
+        }
+        if (ctx.conn.protocol == DeviceProtocol::RealmeOppoTl) {
+            sendAll(fd, buildRealmeGetSwitches(0));
+            recvUntilRealme(fd, ctx.realmeDec, ctx.state, [](const RealmeOppoFrame& f) {
+                return f.command == kTlRespGetSwitches;
+            }, 1200);
+            if (!ctx.state.lowLatency.has_value()) throw std::runtime_error("Game mode is not supported on this device.");
+            sendAll(fd, buildRealmeSetFeature(static_cast<uint8_t>(ctx.state.realmeGameModeFeatureId), enabled, 0));
+            const bool ok = recvUntilRealme(
+                fd, ctx.realmeDec, ctx.state,
+                [](const RealmeOppoFrame& f) {
+                    return f.command == kTlRespSetFeature && !f.payload.isEmpty() && f.payload[0] == '\0';
+                }, 2200);
+            if (!ok) throw std::runtime_error("Game mode change unconfirmed.");
+            ctx.state.lowLatency = enabled;
             return;
         }
         if (ctx.conn.protocol != DeviceProtocol::VivoGaia) {

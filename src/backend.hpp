@@ -52,6 +52,13 @@ class KalmBackend : public QObject {
 
     Q_PROPERTY(QVariantList eqModel READ eqModel NOTIFY languageChanged)
     Q_PROPERTY(int eqIndex READ eqIndex NOTIFY stateChanged)
+    Q_PROPERTY(bool isCustomEqSelected READ isCustomEqSelected NOTIFY stateChanged)
+    Q_PROPERTY(int customEqBass READ customEqBass NOTIFY stateChanged)
+    Q_PROPERTY(int customEqMid READ customEqMid NOTIFY stateChanged)
+    Q_PROPERTY(int customEqTreble READ customEqTreble NOTIFY stateChanged)
+    Q_PROPERTY(bool bassBoostEnabled READ bassBoostEnabled NOTIFY stateChanged)
+    Q_PROPERTY(int bassBoostLevel READ bassBoostLevel NOTIFY stateChanged)
+    Q_PROPERTY(bool spatialAudio READ spatialAudio NOTIFY stateChanged)
     Q_PROPERTY(QVariantList cycleModel READ cycleModel NOTIFY languageChanged)
     Q_PROPERTY(int cycleIndex READ cycleIndex NOTIFY stateChanged)
 
@@ -62,6 +69,9 @@ class KalmBackend : public QObject {
     Q_PROPERTY(bool supportsAncLevels READ supportsAncLevels NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool supportsTransEffects READ supportsTransEffects NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool supportsEq READ supportsEq NOTIFY capabilitiesChanged)
+    Q_PROPERTY(bool supportsCustomEq READ supportsCustomEq NOTIFY capabilitiesChanged)
+    Q_PROPERTY(bool supportsBassBoost READ supportsBassBoost NOTIFY capabilitiesChanged)
+    Q_PROPERTY(bool supportsSpatialAudio READ supportsSpatialAudio NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool supportsGameMode READ supportsGameMode NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool supportsWearDetection READ supportsWearDetection NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool supportsNoiseCycle READ supportsNoiseCycle NOTIFY capabilitiesChanged)
@@ -117,6 +127,13 @@ public:
 
     QVariantList eqModel() const { return m_eqModel; }
     int eqIndex() const;
+    bool isCustomEqSelected() const;
+    int customEqBass() const { return m_state.customEqBass.value_or(0); }
+    int customEqMid() const { return m_state.customEqMid.value_or(0); }
+    int customEqTreble() const { return m_state.customEqTreble.value_or(0); }
+    bool bassBoostEnabled() const { return m_state.bassBoostEnabled.value_or(false); }
+    int bassBoostLevel() const { return m_state.bassBoostLevel.value_or(3); }
+    bool spatialAudio() const { return m_state.spatialAudio.value_or(false); }
     QVariantList cycleModel() const { return m_cycleModel; }
     int cycleIndex() const;
 
@@ -127,6 +144,9 @@ public:
     bool supportsAncLevels() const { return m_caps.ancLevels; }
     bool supportsTransEffects() const { return m_caps.transparency; }
     bool supportsEq() const { return m_caps.equalizer; }
+    bool supportsCustomEq() const { return m_caps.customEq; }
+    bool supportsBassBoost() const { return m_caps.bassBoost; }
+    bool supportsSpatialAudio() const { return m_caps.spatialAudio; }
     bool supportsGameMode() const { return m_caps.gameMode; }
     bool supportsWearDetection() const { return m_caps.wearDetection; }
     bool supportsNoiseCycle() const { return m_caps.noiseCycle; }
@@ -155,6 +175,9 @@ public Q_SLOTS:
     void setAncLevelByIndex(int index);
     void setTransEffectByIndex(int index);
     void setEqByIndex(int index);
+    void setCustomEq(int bassDb, int midDb, int trebleDb);
+    void setBassBoost(bool enabled, int level);
+    void setSpatialAudio(bool enabled);
     void setCycleByIndex(int index);
     void setGameMode(bool enabled);
     void setWearDetection(bool enabled);

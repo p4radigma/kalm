@@ -34,6 +34,9 @@ struct SessionCapabilities {
     bool ancLevels = true;
     bool transparency = true;
     bool equalizer = true;
+    bool customEq = false;
+    bool bassBoost = false;
+    bool spatialAudio = false;
     bool gameMode = true;
     bool wearDetection = true;
     bool noiseCycle = true;
@@ -47,7 +50,9 @@ struct SessionCapabilities {
     QList<PresetEntry> cycleList;
 
     QString signature() const {
-        return QStringLiteral("%1:%2").arg(static_cast<int>(protocol)).arg(profileLabel);
+        return QStringLiteral("%1:%2:%3%4%5%6%7")
+            .arg(static_cast<int>(protocol)).arg(profileLabel)
+            .arg(ancLevels).arg(equalizer).arg(gameMode).arg(wearDetection).arg(findDevice);
     }
 };
 
@@ -82,6 +87,9 @@ public:
     bool setTransparencyEffect(int transCode);
     std::optional<NoiseMode> toggleNoiseMode(const QList<NoiseMode>& cycle = {});
     bool setAudioEffect(int effectId);
+    bool setCustomEq(int bassDb, int midDb, int trebleDb);
+    bool setBassBoost(bool enabled, int level);
+    bool setSpatialAudio(bool enabled);
     bool setLowLatency(bool enabled);
     bool setWearDetection(bool enabled);
     bool setNoiseCycle(int cycleCode);
@@ -185,6 +193,7 @@ private:
     bool m_woken = false;
     std::thread m_worker;
 
+    QMutex m_realmeCommandMtx;
     QMutex m_waitersMtx;
     QList<std::shared_ptr<Waiter>> m_waiters;
     QList<std::shared_ptr<RealmeWaiter>> m_realmeWaiters;

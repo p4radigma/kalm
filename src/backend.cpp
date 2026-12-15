@@ -365,6 +365,16 @@ int KalmBackend::eqIndex() const {
     return 0;
 }
 
+bool KalmBackend::isCustomEqSelected() const {
+    if (!m_state.audioEffect) return false;
+    for (const auto& e : m_caps.eqList) {
+        if (e.code == *m_state.audioEffect) {
+            return QLatin1StringView(e.slug) == u"custom";
+        }
+    }
+    return false;
+}
+
 int KalmBackend::cycleIndex() const {
     if (!m_state.noiseCycleLeft) return 0;
     for (qsizetype i = 0; i < m_caps.cycleList.size(); ++i) {
@@ -465,6 +475,18 @@ void KalmBackend::setEqByIndex(int index) {
     if (index < 0 || index >= m_caps.eqList.size()) return;
     const int code = m_caps.eqList[index].code;
     runBg([this, code]() { m_session.setAudioEffect(code); });
+}
+
+void KalmBackend::setCustomEq(int bassDb, int midDb, int trebleDb) {
+    runBg([this, bassDb, midDb, trebleDb]() { m_session.setCustomEq(bassDb, midDb, trebleDb); });
+}
+
+void KalmBackend::setBassBoost(bool enabled, int level) {
+    runBg([this, enabled, level]() { m_session.setBassBoost(enabled, level); });
+}
+
+void KalmBackend::setSpatialAudio(bool enabled) {
+    runBg([this, enabled]() { m_session.setSpatialAudio(enabled); });
 }
 
 void KalmBackend::setCycleByIndex(int index) {

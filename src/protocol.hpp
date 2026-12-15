@@ -183,7 +183,8 @@ struct EarbudState {
     std::optional<bool> spatialAudio;
     std::optional<bool> lowLatency;
     int realmeGameModeFeatureId = 0x06;
-    int realmeWearFeatureId = 0x04;
+    bool realmeFindSupported = false;
+    bool realmeEqSupported = false;
     std::optional<int> noiseCycleLeft;
     std::optional<int> noiseCycleRight;
 
@@ -255,10 +256,10 @@ inline constexpr uint16_t kTlRespRegNotify = 0x8201;
 inline constexpr uint16_t kTlCmdQueryNotify = 0x0202;
 inline constexpr uint16_t kTlRespQueryNotify = 0x8202;
 inline constexpr uint16_t kTlCmdPushNotify = 0x0204;
+inline constexpr uint16_t kTlCmdRegNotifyBatch = 0x0205;
 inline constexpr uint16_t kTlCmdFindEarbuds = 0x0400;
 inline constexpr uint16_t kTlCmdNotification = 0x0400;
 inline constexpr uint16_t kTlRespFindEarbuds = 0x8400;
-inline constexpr uint16_t kTlRespNotification = 0x8400;
 inline constexpr uint16_t kTlCmdSetFeature = 0x0403;
 inline constexpr uint16_t kTlRespSetFeature = 0x8403;
 inline constexpr uint16_t kTlCmdSetNoise = 0x0404;
@@ -283,6 +284,8 @@ private:
     QByteArray m_buf;
 };
 
+bool realmeHasAncLevels(const QString& name);
+bool isRealmeEqPreset(int presetId);
 const std::vector<PresetEntry>& realmeAncLevelPresets();
 const std::vector<PresetEntry>& realmeEqPresets();
 

@@ -264,7 +264,7 @@ int main() {
         KalmSession rmSess(capReg);
         const auto rmCaps = rmSess.capabilities();
         KALM_CHECK(rmCaps.protocol == DeviceProtocol::RealmeOppoTl);
-        KALM_CHECK(rmCaps.ancLevels && rmCaps.equalizer && rmCaps.gameMode && rmCaps.wearDetection && rmCaps.findDevice && rmCaps.probe);
+        KALM_CHECK(!rmCaps.ancLevels && !rmCaps.equalizer && !rmCaps.gameMode && !rmCaps.wearDetection && !rmCaps.findDevice && rmCaps.probe);
 
         // 4c. Nothing / CMF Buds (0x55 SPP) codec, CMF Buds 2 Plus (B184) profile, state & capabilities
         namespace nt = kalm::nothing;
@@ -499,17 +499,16 @@ int main() {
         const auto swFrames = parseRealmeOppoFrames(swReq);
         KALM_CHECK(swFrames.size() == 1);
         KALM_CHECK(swFrames[0].command == kTlCmdGetSwitches);
-        KALM_CHECK(swFrames[0].payload == QByteArray("\x04\x07\x06\x04\x05", 5));
+        KALM_CHECK(swFrames[0].payload == QByteArray("\x03\x04\x06\x28", 4));
 
         EarbudState rs;
         rs.protocol = DeviceProtocol::RealmeOppoTl;
 
         const QByteArray swResp = buildRealmeOppoPacket(
-            kTlRespGetSwitches, 0, QByteArray("\x00\x04\x04\x01\x06\x00\x05\x01\x00\x00", 10));
+            kTlRespGetSwitches, 0, QByteArray("\x00\x04\x04\x01\x06\x00\x05\x01\x07\x01", 10));
         for (const auto& f : parseRealmeOppoFrames(swResp)) applyRealmeFrameToState(f, rs);
         KALM_CHECK(rs.wearDetection == true);
         KALM_CHECK(rs.lowLatency == false);
-        KALM_CHECK(rs.realmeWearFeatureId == 0x04);
         KALM_CHECK(rs.realmeGameModeFeatureId == 0x06);
 
         const QByteArray wearResp = buildRealmeOppoPacket(
@@ -519,10 +518,16 @@ int main() {
         KALM_CHECK(rs.rightWear == QStringLiteral("removed"));
 
         const QByteArray noise2b = buildRealmeOppoPacket(
-            kTlRespGetNoise, 0, QByteArray("\x00\x08", 2));
+            kTlRespGetNoiseControl, 0, QByteArray("\x00\x08", 2));
         for (const auto& f : parseRealmeOppoFrames(noise2b)) applyRealmeFrameToState(f, rs);
         KALM_CHECK(rs.noiseMode == NoiseMode::Anc);
-        KALM_CHECK(rs.noiseEffect == 0x08);
+        KALM_CHECK(rs.noiseEffect == 2);
+        KALM_CHECK(buildRealmeSetNoise(NoiseMode::Anc, 0, 0).endsWith(QByteArray("\x01\x01\x10", 3)));
+        KALM_CHECK(buildRealmeSetNoise(NoiseMode::Anc, 0, 3).endsWith(QByteArray("\x01\x01\x20", 3)));
+
+        const RealmeOppoFrame tlCaps{kTlRespGetCapabilities, 0, QByteArray::fromHex("00eb7550830510"), {}};
+        applyRealmeFrameToState(tlCaps, rs);
+        KALM_CHECK(rs.realmeFindSupported && rs.realmeEqSupported);
 
         const QByteArray eqNotify = buildRealmeOppoPacket(
             kTlNotifyEqChanged, 1, QByteArray("\x02", 1));
@@ -535,7 +540,7 @@ int main() {
         nothing::Decoder dec;
         EarbudState ns;
         ns.protocol = DeviceProtocol::NothingSpp;
-        const auto& prof = nothing::profileFor(QStringLiteral("CMF Buds Pro 2"));
+        const auto prof = nothing::profileFor(QStringLiteral("CMF Buds Pro 2"));
         KALM_CHECK(prof.bassBoost == true);
         KALM_CHECK(prof.spatialAudio == true);
         KALM_CHECK(prof.customEq == true);
@@ -565,14 +570,24 @@ int main() {
         const auto eqSet = dec.feed(nothing::buildSetCustomEq(3, -2, 5, 5));
         KALM_CHECK(eqSet.size() == 1);
         KALM_CHECK(eqSet[0].command == nothing::kCmdWriteCustomEq);
-        KALM_CHECK(eqSet[0].payload.size() == 44);
-        KALM_CHECK(static_cast<uint8_t>(eqSet[0].payload[0]) == 3);
+        KALM_CHECK(eqSet[0].payload == QByteArray::fromHex(
+            "030000a0c0"
+            "01000000c000007544c3f5283f"
+            "020000a04000c05a450000803f"
+            "000000404000000c43cdcc4c3f"
+            "000000000000000000"));
         for (const auto& pkt : dec.feed(nothing::encode(nothing::kRespCustomEq, eqSet[0].payload, 6))) {
             KALM_CHECK(nothing::applyPacket(pkt, ns, prof));
         }
         KALM_CHECK(ns.customEqBass == 3);
         KALM_CHECK(ns.customEqMid == -2);
         KALM_CHECK(ns.customEqTreble == 5);
+        QByteArray malformed = eqSet[0].payload;
+        malformed.replace(6, 4, QByteArray::fromHex("0000c07f"));
+        const auto badEq = dec.feed(nothing::encode(nothing::kRespCustomEq, malformed, 7));
+        KALM_CHECK(badEq.size() == 1);
+        KALM_CHECK(!nothing::applyPacket(badEq[0], ns, prof));
+        KALM_CHECK(ns.customEqMid == -2);
     }
 
     std::cout << "All C++ tests passed.\n";

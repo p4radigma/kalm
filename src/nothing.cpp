@@ -65,7 +65,6 @@ const ModelProfile& cmfBuds2aProfile() {
         p.isBuds2a = true;
         p.customEq = true;
         p.bassBoost = true;
-        p.spatialAudio = true;
         return p;
     }();
     return kProfile;
@@ -415,19 +414,20 @@ QByteArray buildSetCustomEq(int bassDb, int midDb, int trebleDb, uint8_t opId) {
     const int t = std::clamp(trebleDb, -6, 6);
 
     QByteArray payload;
-    payload.reserve(44);
-    payload.append('\x03');           // 3 bands
-    appendFloat32Le(payload, 0.0f);   // totalGain
+    payload.reserve(53);
+    payload.append('\x03');
+    appendFloat32Le(payload, -static_cast<float>(std::max({std::abs(b), std::abs(m), std::abs(t)})));
 
-    auto appendBand = [&](float gain, float freq, float q) {
-        payload.append('\x01');       // filterType = 1 (peaking)
+    auto appendBand = [&](char filterType, float gain, float freq, float q) {
+        payload.append(filterType);
         appendFloat32Le(payload, gain);
         appendFloat32Le(payload, freq);
         appendFloat32Le(payload, q);
     };
-    appendBand(static_cast<float>(b), 140.0f, 0.8f);
-    appendBand(static_cast<float>(m), 980.0f, 0.7f);
-    appendBand(static_cast<float>(t), 6900.0f, 1.0f);
+    appendBand('\x01', static_cast<float>(m), 980.0f, 0.66f);
+    appendBand('\x02', static_cast<float>(t), 3500.0f, 1.0f);
+    appendBand('\x00', static_cast<float>(b), 140.0f, 0.8f);
+    payload.append(9, '\0');
     return encode(kCmdWriteCustomEq, payload, opId);
 }
 
@@ -618,14 +618,18 @@ bool applyPacket(const Packet& packet, EarbudState& state, const ModelProfile& p
         return true;
     }
 
-    // Simple 3-band Custom EQ: 0x4044 -> [count, totalGain(4B), (filterType(1B), gain(4B), freq(4B), Q(4B)) * count]
+    // The three filter entries are sent in mid, treble, bass order.
     if (cmd == kRespCustomEq) {
-        if (p.size() < 5) return false;
-        const int count = static_cast<uint8_t>(p[0]);
-        if (count < 3 || p.size() < 5 + 3 * 13) return false;
-        state.customEqBass = std::clamp(static_cast<int>(std::lround(readFloat32Le(p.constData() + 5 + 0 * 13 + 1))), -6, 6);
-        state.customEqMid = std::clamp(static_cast<int>(std::lround(readFloat32Le(p.constData() + 5 + 1 * 13 + 1))), -6, 6);
-        state.customEqTreble = std::clamp(static_cast<int>(std::lround(readFloat32Le(p.constData() + 5 + 2 * 13 + 1))), -6, 6);
+        constexpr int bandSize = 13;
+        constexpr int gainOffset = 6;
+        if (p.size() < 5 + 3 * bandSize || p[0] != '\x03') return false;
+        const float mid = readFloat32Le(p.constData() + gainOffset);
+        const float treble = readFloat32Le(p.constData() + gainOffset + bandSize);
+        const float bass = readFloat32Le(p.constData() + gainOffset + 2 * bandSize);
+        if (!std::isfinite(mid) || !std::isfinite(treble) || !std::isfinite(bass)) return false;
+        state.customEqMid = static_cast<int>(std::lround(std::clamp(mid, -6.0f, 6.0f)));
+        state.customEqTreble = static_cast<int>(std::lround(std::clamp(treble, -6.0f, 6.0f)));
+        state.customEqBass = static_cast<int>(std::lround(std::clamp(bass, -6.0f, 6.0f)));
         return true;
     }
 

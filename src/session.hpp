@@ -50,7 +50,9 @@ struct SessionCapabilities {
     QList<PresetEntry> cycleList;
 
     QString signature() const {
-        return QStringLiteral("%1:%2").arg(static_cast<int>(protocol)).arg(profileLabel);
+        return QStringLiteral("%1:%2:%3%4%5%6%7")
+            .arg(static_cast<int>(protocol)).arg(profileLabel)
+            .arg(ancLevels).arg(equalizer).arg(gameMode).arg(wearDetection).arg(findDevice);
     }
 };
 
@@ -191,6 +193,7 @@ private:
     bool m_woken = false;
     std::thread m_worker;
 
+    QMutex m_realmeCommandMtx;
     QMutex m_waitersMtx;
     QList<std::shared_ptr<Waiter>> m_waiters;
     QList<std::shared_ptr<RealmeWaiter>> m_realmeWaiters;
